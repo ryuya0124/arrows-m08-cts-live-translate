@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="module_description">Google アプリ内で、かこって検索の「スクロール中も翻訳」を有効にします。</string>
+    <string name="connected">Vector 接続済み</string>
+    <string name="disconnected">Vector 未接続</string>
+    <string name="connection_detail">API %1$d ・ 自動ホットリロード有効</string>
+    <string name="api_required">API %1$d ・ このモジュールには API 102 以上が必要です。</string>
+    <string name="enable_vector">Vector でこのモジュールを有効にし、Google アプリを対象にしてください。</string>
+    <string name="prefs_error">Vector の設定を読み込めません。状態を更新してください。</string>
+    <string name="unknown">Google アプリの状態は未確認です。</string>
+    <string name="targets_error">Google アプリのプロセスを取得できません。</string>
+    <string name="not_loaded">Google アプリ未ロード</string>
+    <string name="reloading">自動ホットリロード実行中…</string>
+    <string name="reload_failed">更新に失敗しました。Google アプリを再起動してください。</string>
+    <string name="stale">旧バージョンが残っています。Google アプリを再起動してください。</string>
+    <plurals name="running">
+        <item quantity="other">Google アプリ フック稼働中（%1$d プロセス・最新）</item>
+    </plurals>
+    <string name="partial">Google アプリのフック稼働を確認済み　%1$d / %2$d プロセス</string>
+    <string name="app_info">Google アプリ情報</string>
+    <string name="refresh">状態更新</string>
+    <string name="info_error">Google アプリ情報を開けませんでした。</string>
+    <string name="features">かこって検索の設定</string>
+    <string name="live_title">スクロール中も翻訳</string>
+    <string name="live_description">画面をスクロールしても翻訳を続けられるようにします。初回や切り替え直後に反映されない場合は、Google アプリを再起動してください。</string>
+    <string name="search_title">かこって検索の対応機能を補う</string>
+    <string name="search_description">端末が「かこって検索」に対応していると Google アプリに伝えます。通常はオフで使えます。初回や切り替え後に反映されない場合は、Google アプリを再起動してください。</string>
+    <string name="native_title">端末のシステム機能</string>
+    <string name="present">あり</string>
+    <string name="absent">なし</string>
+    <string name="configured">なし（補完する設定）</string>
+    <string name="supplemented">なし（モジュールで補完）</string>
+    <string name="guard_title">クラッシュ保護</string>
+    <string name="no_reports">Google アプリからの報告を待っています。</string>
+    <string name="blocked">セーフモード発動中（最大 %2$d 回）\n%1$s\nリセット後に Google アプリを再起動してください。</string>
+    <string name="hooks_inactive">フックが停止しているプロセスがあります。Google アプリを再起動してください。</string>
+    <string name="checking">安定稼働を確認中（起動試行は最大 %1$d / %2$d 回）</string>
+    <string name="healthy">正常稼働 ・ セーフモードの報告はありません。</string>
+    <string name="reset">クラッシュ保護をリセット</string>
+    <string name="reset_done">リセットを設定しました。Google アプリを再起動してください。</string>
+    <string name="restart">Google アプリを再起動してください。</string>
+    <string name="save_error">設定を保存できませんでした。</string>
+    <string name="guide">使い方</string>
+    <string name="step_one">1. 「Google アプリ情報」で一度強制停止し、「他のアプリの上に重ねて表示」が許可されているか確認します。</string>
+    <string name="step_two">2. ナビゲーションバーを長押しして「かこって検索」を開きます。</string>
+    <string name="step_three">3. 翻訳アイコンをタップし、「スクロール中も翻訳」を選びます。</string>
+</resources>

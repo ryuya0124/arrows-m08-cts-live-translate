@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">CTS Live Translate</string>
+    <string name="version" translatable="false">CTS Live Translate  ·  v%1$s</string>
+    <string name="native_search" translatable="false">CONTEXTUAL_SEARCH</string>
+    <string name="native_live" translatable="false">CONTEXTUAL_SEARCH_LIVE_TRANSLATE</string>
+    <string name="module_description">Enable Scroll and Translate in Circle to Search within the Google app.</string>
+    <string name="connected">Vector connected</string>
+    <string name="disconnected">Vector disconnected</string>
+    <string name="connection_detail">API %1$d · Automatic hot reload enabled</string>
+    <string name="api_required">API %1$d · This module requires API 102 or later.</string>
+    <string name="enable_vector">Enable this module in Vector and select the Google app.</string>
+    <string name="prefs_error">Cannot read Vector settings. Refresh the status to try again.</string>
+    <string name="unknown">Google app status unknown.</string>
+    <string name="targets_error">Cannot get the list of Google app processes.</string>
+    <string name="not_loaded">Google app not loaded</string>
+    <string name="reloading">Automatic hot reload in progress…</string>
+    <string name="reload_failed">Update failed. Restart the Google app.</string>
+    <string name="stale">An older version is still loaded. Restart the Google app.</string>
+    <plurals name="running">
+        <item quantity="one">Google app hooks active (%1$d process · up to date)</item>
+        <item quantity="other">Google app hooks active (%1$d processes · up to date)</item>
+    </plurals>
+    <string name="partial">Google app processes with confirmed active hooks: %1$d of %2$d</string>
+    <string name="app_info">Google app info</string>
+    <string name="refresh">Refresh</string>
+    <string name="info_error">Could not open Google app info.</string>
+    <string name="features">Circle to Search settings</string>
+    <string name="live_title">Scroll and Translate</string>
+    <string name="live_description">Keep translating as you scroll. Restart the Google app if the change does not appear on first use or after switching this setting.</string>
+    <string name="search_title">Report Circle to Search support</string>
+    <string name="search_description">Tell the Google app that this device supports Circle to Search. Usually left off. Restart the Google app if the change does not appear on first use or after switching this setting.</string>
+    <string name="native_title">Device system features</string>
+    <string name="present">Present</string>
+    <string name="absent">Absent</string>
+    <string name="configured">Absent · Module configured to provide it</string>
+    <string name="supplemented">Absent · Provided by the module</string>
+    <string name="guard_title">Crash protection</string>
+    <string name="no_reports">Waiting for a report from the Google app.</string>
+    <string name="blocked">Safe mode active (up to %2$d strikes)\n%1$s\nReset protection and restart the Google app.</string>
+    <string name="hooks_inactive">Hooks stopped in one or more processes. Restart the Google app.</string>
+    <string name="checking">Checking stability (up to %1$d of %2$d attempts)</string>
+    <string name="healthy">Running normally · No processes reported safe mode.</string>
+    <string name="reset">Reset crash protection</string>
+    <string name="reset_done">Reset requested. Restart the Google app.</string>
+    <string name="restart">Restart the Google app.</string>
+    <string name="save_error">Could not save settings.</string>
+    <string name="guide">How to use</string>
+    <string name="step_one">1. Open Google app info, force stop the app once and check that Display over other apps is allowed.</string>
+    <string name="step_two">2. Touch and hold the navigation bar to open Circle to Search.</string>
+    <string name="step_three">3. Tap the translation icon and select Scroll and Translate.</string>
+</resources>

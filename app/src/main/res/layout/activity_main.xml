@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/colorSurface"
+    android:orientation="vertical">
+
+    <com.google.android.material.appbar.MaterialToolbar
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="?attr/actionBarSize"
+        android:background="?attr/colorSurface"
+        app:title="@string/app_name" />
+
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/scroll"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="24dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <com.google.android.material.card.MaterialCardView
+                style="@style/Panel"
+                app:cardBackgroundColor="?attr/colorPrimaryContainer">
+                <LinearLayout style="@style/PanelContent">
+                    <TextView
+                        android:id="@+id/connection"
+                        style="@style/SectionTitle"
+                        android:textAppearance="?attr/textAppearanceTitleLarge"
+                        android:textColor="?attr/colorOnPrimaryContainer" />
+                    <TextView
+                        android:id="@+id/connection_detail"
+                        style="@style/Body"
+                        android:textColor="?attr/colorOnPrimaryContainer" />
+                    <TextView
+                        android:id="@+id/target_status"
+                        style="@style/Body"
+                        android:accessibilityLiveRegion="polite"
+                        android:textColor="?attr/colorOnPrimaryContainer" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/app_info"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1.5"
+                            android:text="@string/app_info" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/refresh"
+                            style="@style/Widget.Material3.Button.TextButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:text="@string/refresh"
+                            android:textColor="?attr/colorOnPrimaryContainer" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView style="@style/Panel">
+                <LinearLayout style="@style/PanelContent">
+                    <TextView style="@style/SectionTitle" android:text="@string/features" />
+                    <LinearLayout
+                        android:id="@+id/tweaks"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView style="@style/Panel">
+                <LinearLayout style="@style/PanelContent">
+                    <TextView style="@style/SectionTitle" android:text="@string/native_title" />
+                    <TextView style="@style/FeatureName" android:text="@string/native_search" />
+                    <TextView android:id="@+id/search_value" style="@style/FeatureValue" />
+                    <TextView style="@style/FeatureName" android:text="@string/native_live" />
+                    <TextView android:id="@+id/live_value" style="@style/FeatureValue" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView style="@style/Panel">
+                <LinearLayout style="@style/PanelContent">
+                    <TextView style="@style/SectionTitle" android:text="@string/guard_title" />
+                    <TextView android:id="@+id/guard_status" style="@style/Body" />
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/reset"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/reset" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.card.MaterialCardView style="@style/Panel">
+                <LinearLayout style="@style/PanelContent">
+                    <TextView style="@style/SectionTitle" android:text="@string/guide" />
+                    <TextView style="@style/Body" android:text="@string/step_one" />
+                    <TextView style="@style/Body" android:text="@string/step_two" />
+                    <TextView style="@style/Body" android:text="@string/step_three" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <TextView
+                android:id="@+id/version"
+                style="@style/Body"
+                android:gravity="center"
+                android:textAppearance="?attr/textAppearanceLabelMedium" />
+        </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
+</LinearLayout>

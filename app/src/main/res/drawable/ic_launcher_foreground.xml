@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 円の両端をスクロール方向の矢印にする。 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#61E8D5" android:strokeWidth="4.4"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M25,52 A29,29 0,0 1,80,41 L72,38 M80,41 L82,32 M83,56 A29,29 0,0 1,28,67 L36,70 M28,67 L26,76" />
+    <!-- 翻訳を表す「文」と「A」を対角に配置する。 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FFFFFF" android:strokeWidth="3.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M45,36 L45,40 M35,41 H55 M51,42 Q48,54 36,58 M39,42 Q42,52 53,57 M54,71 L62,51 L70,71 M57,65 H67" />
+</vector>
