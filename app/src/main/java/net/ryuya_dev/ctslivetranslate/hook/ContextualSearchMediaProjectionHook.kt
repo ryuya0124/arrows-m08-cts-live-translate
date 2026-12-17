@@ -9,11 +9,13 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import android.os.IInterface
+import android.os.UserHandle
 import android.util.Log
 import android.view.Display
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedInterface.Chain
 import java.lang.reflect.Field
+import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import net.ryuya_dev.ctslivetranslate.config.TweaksConfig
@@ -92,7 +94,10 @@ internal class ContextualSearchMediaProjectionHook(
             }
             // 別スレッドで停止済みなら成功しても再開しない。
             failures.updateAndGet { if (it >= MAX_FAILURES) it else 0 }
-            if (attached.compareAndSet(false, true)) notify = true
+            if (attached.compareAndSet(false, true)) {
+                notify = true
+                runCatching { Log.i(TweaksConfig.LOG_TAG, "画面共有情報を補完しました") }
+            }
         } catch (error: Throwable) {
             runCatching {
                 val before = failures.getAndUpdate { if (it < MAX_FAILURES) it + 1 else it }
@@ -153,16 +158,72 @@ internal class ContextualSearchMediaProjectionHook(
         } catch (_: NoSuchMethodException) {
             null
         }
-        val projection = if (withDisplay != null) {
-            withDisplay.invoke(manager, uid, name, 0, false, displayId)
-        } else {
-            type.getMethod("createProjection", *parameters).invoke(manager, uid, name, 0, false)
+        val projection = try {
+            if (withDisplay != null) {
+                withDisplay.invoke(manager, uid, name, 0, false, displayId)
+            } else {
+                type.getMethod("createProjection", *parameters).invoke(manager, uid, name, 0, false)
+            }
+        } catch (error: InvocationTargetException) {
+            val cause = error.targetException
+            if (cause is SecurityException) {
+                // Android 16 初期 AOSP は checkCallingPermission を使うため system_server 同一プロセス内呼び出しが拒否される。
+                // Android 16 QPR と同じ checkCallingOrSelfPermission 検証を行ったうえで createProjectionInternal を呼ぶ。
+                createProjectionViaSystemSelf(service, uid, name, displayId, cause)
+            } else {
+                throw error
+            }
         } as? IInterface ?: return null
         runCatching {
             Class.forName("android.media.projection.IMediaProjection")
                 .getMethod("setRecordingOverlay", java.lang.Boolean.TYPE).invoke(projection, true)
         }
         return projection.asBinder()
+    }
+
+    private fun createProjectionViaSystemSelf(
+        binderService: IBinder,
+        uid: Int,
+        name: String,
+        displayId: Int,
+        originalError: SecurityException,
+    ): Any? {
+        val outer = binderService.javaClass.getDeclaredField("this\$0").apply { isAccessible = true }
+            .get(binderService) ?: throw originalError
+        val serviceContext = outer.javaClass.getDeclaredField("mContext").apply { isAccessible = true }
+            .get(outer) as? Context ?: throw originalError
+        if (serviceContext.checkCallingOrSelfPermission(PERMISSION_MANAGE_MEDIA_PROJECTION) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            throw originalError
+        }
+        val targetUser = UserHandle.getUserHandleForUid(uid)
+        if (targetUser != Binder.getCallingUserHandle()) {
+            serviceContext.enforceCallingOrSelfPermission(
+                PERMISSION_INTERACT_ACROSS_USERS_FULL, "createProjection",
+            )
+        }
+        val owner = outer.javaClass
+        val baseParams = arrayOf(
+            Integer.TYPE,
+            String::class.java,
+            Integer.TYPE,
+            java.lang.Boolean.TYPE,
+            UserHandle::class.java,
+        )
+        val withDisplay = try {
+            owner.getDeclaredMethod("createProjectionInternal", *baseParams, Integer.TYPE)
+                .apply { isAccessible = true }
+        } catch (_: NoSuchMethodException) {
+            null
+        }
+        return if (withDisplay != null) {
+            withDisplay.invoke(outer, uid, name, 0, false, targetUser, displayId)
+        } else {
+            owner.getDeclaredMethod("createProjectionInternal", *baseParams)
+                .apply { isAccessible = true }
+                .invoke(outer, uid, name, 0, false, targetUser)
+        }
     }
 
     private fun warn(message: String, error: Throwable) {
@@ -175,5 +236,7 @@ internal class ContextualSearchMediaProjectionHook(
         const val CONFIG = "android.app.contextualsearch.ContextualSearchConfig"
         const val ACTION = "android.app.contextualsearch.action.LAUNCH_CONTEXTUAL_SEARCH"
         const val MANAGER = "android.media.projection.IMediaProjectionManager"
+        const val PERMISSION_MANAGE_MEDIA_PROJECTION = "android.permission.MANAGE_MEDIA_PROJECTION"
+        const val PERMISSION_INTERACT_ACROSS_USERS_FULL = "android.permission.INTERACT_ACROSS_USERS_FULL"
     }
 }
