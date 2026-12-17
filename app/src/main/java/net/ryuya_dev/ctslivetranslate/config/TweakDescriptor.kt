@@ -6,7 +6,7 @@ data class TweakDescriptor(
     val prefKey: String,
     val featureName: String,
     val defaultValue: Boolean,
-    @StringRes val title: Int,
-    @StringRes val description: Int,
+    @param:StringRes val title: Int,
+    @param:StringRes val description: Int,
     val liveApply: Boolean,
 )

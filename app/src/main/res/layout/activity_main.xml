@@ -47,6 +47,11 @@
                         style="@style/Body"
                         android:accessibilityLiveRegion="polite"
                         android:textColor="?attr/colorOnPrimaryContainer" />
+                    <TextView
+                        android:id="@+id/system_status"
+                        style="@style/Body"
+                        android:accessibilityLiveRegion="polite"
+                        android:textColor="?attr/colorOnPrimaryContainer" />
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

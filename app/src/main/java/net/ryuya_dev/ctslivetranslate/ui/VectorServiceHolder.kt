@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.util.Log
 import io.github.libxposed.service.HookedTarget
 import io.github.libxposed.service.XposedService
@@ -18,8 +19,9 @@ object VectorServiceHolder {
     data class State(
         val apiVersion: Int,
         val preferences: SharedPreferences?,
-        val targets: List<HookedTarget>?,
-        val requested: Boolean,
+        val googleTargets: List<HookedTarget>?,
+        val systemServerTarget: HookedTarget?,
+        val requestedPids: Set<Int>,
     )
 
     fun interface Listener {
@@ -78,9 +80,11 @@ object VectorServiceHolder {
                 val prefs = runCatching { service.getRemotePreferences(TweaksConfig.PREFS_GROUP) }
                     .onFailure { Log.w(TweaksConfig.LOG_TAG, "設定を取得できません", it) }.getOrNull()
                 val targets = runCatching {
-                    service.runningTargets.filter { TweaksConfig.isTargetProcess(it.processName) }
+                    service.runningTargets.filter {
+                        TweaksConfig.isTargetProcess(it.processName) || isSystemServer(it)
+                    }
                 }.onFailure { Log.w(TweaksConfig.LOG_TAG, "プロセス一覧を取得できません", it) }.getOrNull()
-                var requested = false
+                val requested = mutableSetOf<Int>()
                 if (targets != null) {
                     attempted.retainAll(targets.map(::reloadKey).toSet())
                     for (target in targets) {
@@ -92,20 +96,23 @@ object VectorServiceHolder {
                                 Log.i(TweaksConfig.LOG_TAG, "自動更新 $key: ${result.status()}")
                                 main.postDelayed({ triggerAutoHotReloadIfStale() }, 500)
                             }
-                            requested = true
+                            requested.add(target.pid)
                         } catch (error: Exception) {
                             attempted.remove(key)
                             Log.w(TweaksConfig.LOG_TAG, "自動更新を要求できません: $key", error)
                         }
                     }
-                    if (requested || targets.any { it.state == HookedTarget.State.RELOADING }) {
+                    if (requested.isNotEmpty() || targets.any { it.state == HookedTarget.State.RELOADING }) {
                         main.postDelayed({
                             if (listeners.isNotEmpty() && service === currentService) triggerAutoHotReloadIfStale()
                         }, 2000)
                     }
                 }
+                val google = targets?.filter { TweaksConfig.isTargetProcess(it.processName) }
+                val system = targets?.firstOrNull { TweaksConfig.isSystemServerProcess(it.processName) }
+                    ?: targets?.firstOrNull(::isSystemServer)
                 main.post {
-                    if (service === currentService) publish(State(api, prefs, targets, requested))
+                    if (service === currentService) publish(State(api, prefs, google, system, requested))
                 }
             } catch (error: Exception) {
                 Log.w(TweaksConfig.LOG_TAG, "Vector に接続できません", error)
@@ -115,6 +122,9 @@ object VectorServiceHolder {
             }
         }
     }
+
+    private fun isSystemServer(target: HookedTarget): Boolean =
+        target.uid == Process.SYSTEM_UID || TweaksConfig.isSystemServerProcess(target.processName)
 
     fun isStale(target: HookedTarget): Boolean =
         target.state == HookedTarget.State.STALE ||

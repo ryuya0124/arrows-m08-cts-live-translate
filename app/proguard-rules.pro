@@ -17,6 +17,7 @@
 -keep class net.ryuya_dev.ctslivetranslate.hook.CtsLiveTranslateModule {
     public <init>();
     public void onModuleLoaded(io.github.libxposed.api.XposedModuleInterface$ModuleLoadedParam);
+    public void onSystemServerStarting(io.github.libxposed.api.XposedModuleInterface$SystemServerStartingParam);
     public void onPackageReady(io.github.libxposed.api.XposedModuleInterface$PackageReadyParam);
     public boolean onHotReloading(io.github.libxposed.api.XposedModuleInterface$HotReloadingParam);
     public void onHotReloaded(io.github.libxposed.api.XposedModuleInterface$HotReloadedParam);

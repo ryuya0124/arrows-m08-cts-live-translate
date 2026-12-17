@@ -3,12 +3,14 @@ package net.ryuya_dev.ctslivetranslate.hook
 import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
+import android.os.Binder
 import android.util.Log
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
+import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import net.ryuya_dev.ctslivetranslate.config.TweaksConfig
@@ -22,14 +24,18 @@ class CtsLiveTranslateModule : XposedModule() {
         val apkPath: String,
         val dePath: String,
         val splits: List<String>,
+        val isSystemServer: Boolean = false,
     ) {
         // クラスローダーをまたぐ状態にはモジュール固有の型を含めない。
-        fun save() = arrayListOf<Any>(loader, processName, apkPath, dePath, ArrayList(splits))
+        fun save() = arrayListOf<Any>(loader, processName, apkPath, dePath, isSystemServer).apply {
+            addAll(splits)
+        }
     }
 
     private var host: Host? = null
     private var processName: String? = null
-    private var generation = 0
+    private var isSystemServer = false
+    @Volatile private var generation = 0
     private val scheduler = ScheduledThreadPoolExecutor(1) { task ->
         Thread(task, "CtsLiveTranslate-Guard").apply { isDaemon = true }
     }.apply {
@@ -40,12 +46,25 @@ class CtsLiveTranslateModule : XposedModule() {
     }
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
-        processName = param.processName
+        runCatching {
+            isSystemServer = param.isSystemServer
+            processName = param.processName
+        }
+    }
+
+    @Synchronized
+    override fun onSystemServerStarting(param: SystemServerStartingParam) {
+        if (!isSystemServer || host != null) return
+        runCatching {
+            initializeSystemServer(
+                Host(param.classLoader, TweaksConfig.SYSTEM_SERVER_PACKAGE, "", "", emptyList(), true),
+            )
+        }.onFailure { warn("システムフックを初期化できません", it) }
     }
 
     @Synchronized
     override fun onPackageReady(param: PackageReadyParam) {
-        if (param.packageName != TweaksConfig.TARGET_PACKAGE || host != null) return
+        if (isSystemServer || param.packageName != TweaksConfig.TARGET_PACKAGE || host != null) return
         val name = processName?.takeIf { it.isNotBlank() } ?: Application.getProcessName()
         if (!TweaksConfig.isTargetProcess(name)) return
         val info = param.applicationInfo
@@ -59,10 +78,12 @@ class CtsLiveTranslateModule : XposedModule() {
     @Synchronized
     override fun onHotReloading(param: HotReloadingParam): Boolean {
         val current = host ?: return false
-        param.setSavedInstanceState(current.save())
-        generation++
-        scheduler.shutdown()
-        return true
+        return runCatching {
+            param.setSavedInstanceState(current.save())
+            generation++
+            scheduler.shutdown()
+            true
+        }.getOrDefault(false)
     }
 
     @Synchronized
@@ -70,23 +91,87 @@ class CtsLiveTranslateModule : XposedModule() {
         try {
             val state = param.savedInstanceState as? List<*> ?: return
             val name = state.getOrNull(1) as? String ?: return
-            if (name != param.processName || !TweaksConfig.isTargetProcess(name)) return
+            // v1.0.0 では 5 番目の要素が分割 APK のリストだった。
+            val saved = state.getOrNull(4)
+            val system = saved as? Boolean ?: false
+            if (system != param.isSystemServer) return
+            if (system) {
+                if (name != TweaksConfig.SYSTEM_SERVER_PACKAGE) return
+            } else if (name != param.processName || !TweaksConfig.isTargetProcess(name)) return
+            isSystemServer = system
+            processName = param.processName
             val target = Host(
                 state.getOrNull(0) as? ClassLoader ?: return,
                 name,
                 state.getOrNull(2) as? String ?: return,
                 state.getOrNull(3) as? String ?: return,
-                (state.getOrNull(4) as? List<*>)?.filterIsInstance<String>().orEmpty(),
+                (saved as? List<*> ?: state.drop(5)).filterIsInstance<String>(),
+                system,
             )
-            initialize(target)
+            if (system) initializeSystemServer(target) else initialize(target)
+        } catch (error: Throwable) {
+            warn("ホットリロード後の初期化に失敗しました", error)
         } finally {
             // 新しいフックを先に登録する。保護発動時や復元失敗時にも旧世代を残さない。
-            param.oldHookHandles.forEach { handle ->
-                runCatching { handle.unhook() }.onFailure {
-                    Log.w(TweaksConfig.LOG_TAG, "旧フックを解除できませんでした", it)
+            runCatching {
+                param.oldHookHandles.forEach { handle ->
+                    runCatching { handle.unhook() }.onFailure { warn("旧フックを解除できませんでした", it) }
                 }
             }
         }
+    }
+
+    private fun warn(message: String, error: Throwable) {
+        runCatching { Log.w(TweaksConfig.LOG_TAG, message, error) }
+    }
+
+    private fun initializeSystemServer(target: Host) {
+        host = target
+        val expected = ++generation
+        var reported: Boolean? = null
+        var installed = 0
+        lateinit var hook: ContextualSearchMediaProjectionHook
+
+        fun loadPreferences() {
+            if (hook.preferences == null && generation == expected) {
+                hook.preferences = runCatching { getRemotePreferences(TweaksConfig.PREFS_GROUP) }.getOrNull()
+            }
+        }
+
+        // 報告済みの状態は単一のワーカースレッドだけが読み書きする。
+        fun scheduleReport(delaySeconds: Long) {
+            scheduler.schedule({
+                runCatching {
+                    loadPreferences()
+                    // 登録完了を待つ。プロバイダとの通信中はロックを保持しない。
+                    val active = synchronized(this) {
+                        if (generation != expected) return@runCatching
+                        installed > 0 && !hook.disabled
+                    }
+                    if (reported == active) return@runCatching
+                    val identity = Binder.clearCallingIdentity()
+                    try {
+                        val context = currentSystemContext() ?: currentApplication() ?: return@runCatching
+                        GuardStatusProvider.report(context, target.processName, false, 0, 0L, active)
+                        reported = active
+                    } finally {
+                        Binder.restoreCallingIdentity(identity)
+                    }
+                }
+            }, delaySeconds, TimeUnit.SECONDS)
+        }
+
+        hook = ContextualSearchMediaProjectionHook(
+            this,
+            onFirstInvocation = { scheduleReport(0) },
+            onDisabled = { scheduleReport(0) },
+        )
+        // 設定サービスとの初回通信は起動スレッドで行わない。
+        scheduler.execute(::loadPreferences)
+        installed = hook.install(target.loader)
+        scheduleReport(15)
+        scheduleReport(45)
+        Log.i(TweaksConfig.LOG_TAG, "${target.processName}: フック登録 $installed 件")
     }
 
     private fun initialize(target: Host) {
@@ -155,6 +240,12 @@ class CtsLiveTranslateModule : XposedModule() {
         }
         GuardStatusProvider.report(context, target.processName, blocked, strikes, epoch, active)
     }
+
+    @SuppressLint("PrivateApi")
+    private fun currentSystemContext(): Context? = runCatching {
+        Class.forName("android.app.ActivityThread").getDeclaredMethod("currentSystemContext")
+            .invoke(null) as? Context
+    }.getOrNull()
 
     @SuppressLint("PrivateApi")
     private fun currentApplication(): Context? = runCatching {

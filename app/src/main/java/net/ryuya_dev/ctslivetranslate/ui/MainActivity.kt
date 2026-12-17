@@ -123,7 +123,7 @@ class MainActivity : AppCompatActivity() {
             prefs == null -> getString(R.string.prefs_error)
             else -> getString(R.string.connection_detail, snapshot.apiVersion)
         }
-        val targets = snapshot?.targets
+        val targets = snapshot?.googleTargets
         val activeCount = targets.orEmpty().count { target ->
             summary.reports.any {
                 it.processName == target.processName && it.pid == target.pid &&
@@ -134,7 +134,7 @@ class MainActivity : AppCompatActivity() {
             snapshot == null -> getString(R.string.unknown)
             targets == null -> getString(R.string.targets_error)
             targets.isEmpty() -> getString(R.string.not_loaded)
-            snapshot.requested || targets.any { it.state == HookedTarget.State.RELOADING } ->
+            targets.any { it.pid in snapshot.requestedPids || it.state == HookedTarget.State.RELOADING } ->
                 getString(R.string.reloading)
             targets.any { it.state == HookedTarget.State.FAILED } -> getString(R.string.reload_failed)
             targets.any(VectorServiceHolder::isStale) -> getString(R.string.stale)
@@ -143,6 +143,20 @@ class MainActivity : AppCompatActivity() {
             )
             else -> getString(R.string.partial, activeCount, targets.size)
         }
+        val system = snapshot?.systemServerTarget
+        val report = summary.systemReport
+        findViewById<TextView>(R.id.system_status).setText(when {
+            snapshot == null -> R.string.system_unknown
+            targets == null -> R.string.system_error
+            system == null -> R.string.system_not_loaded
+            system.pid in snapshot.requestedPids || system.state == HookedTarget.State.RELOADING ->
+                R.string.system_reloading
+            system.state == HookedTarget.State.FAILED -> R.string.system_reload_failed
+            VectorServiceHolder.isStale(system) -> R.string.system_stale
+            report != null && report.pid == system.pid && report.moduleVersion.toLong() == system.loadedVersionCode &&
+                !report.hooksActive -> R.string.system_inactive
+            else -> R.string.system_running
+        })
         findViewById<TextView>(R.id.guard_status).text = when {
             !summary.hasReports -> getString(R.string.no_reports)
             summary.blockedProcesses.isNotEmpty() -> getString(

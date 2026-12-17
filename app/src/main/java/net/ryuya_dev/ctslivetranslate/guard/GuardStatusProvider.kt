@@ -18,7 +18,7 @@ class GuardStatusProvider : ContentProvider() {
     private fun authorizedContext(): Context {
         val uid = Binder.getCallingUid()
         val ctx = context ?: throw SecurityException("プロバイダを初期化できません")
-        if (uid == Process.myUid()) return ctx
+        if (uid == Process.myUid() || uid == Process.SYSTEM_UID) return ctx
         val targetUid = runCatching {
             ctx.packageManager.getPackageUid(TweaksConfig.TARGET_PACKAGE, 0)
         }.getOrNull()
@@ -30,13 +30,16 @@ class GuardStatusProvider : ContentProvider() {
         val ctx = authorizedContext()
         require(method == REPORT && extras != null)
         val processName = requireNotNull(arg)
-        require(TweaksConfig.isTargetProcess(processName) && processName.length <= 256)
+        require(TweaksConfig.isSupportedReportProcess(processName) && processName.length <= 256)
+        val uid = Binder.getCallingUid()
+        val system = TweaksConfig.isSystemServerProcess(processName)
+        require(uid == Process.myUid() || system == (uid == Process.SYSTEM_UID))
         val strikes = extras.getInt("strikes", -1)
         require(strikes in 0..CrashGuard.MAX_STRIKES)
         GuardStatusStore.saveReport(
             ctx,
             GuardStatusStore.Report(
-                processName = processName,
+                processName = if (system) TweaksConfig.SYSTEM_SERVER_PACKAGE else processName,
                 blocked = extras.getBoolean("blocked"),
                 strikes = strikes,
                 moduleVersion = extras.getInt("moduleVersion"),

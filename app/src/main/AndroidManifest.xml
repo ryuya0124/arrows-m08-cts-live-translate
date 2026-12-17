@@ -39,7 +39,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- Google アプリ プロセスからのクラッシュガード状態報告を受け取る専用プロバイダ（呼び出し元 UID 検証あり） -->
+        <!-- Google アプリとシステムからの稼働報告を受け取る専用プロバイダ（呼び出し元 UID 検証あり） -->
         <provider
             android:name=".guard.GuardStatusProvider"
             android:authorities="${applicationId}.guard"

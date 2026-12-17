@@ -2,6 +2,8 @@ package net.ryuya_dev.ctslivetranslate.config
 
 object TweaksConfig {
     const val TARGET_PACKAGE = "com.google.android.googlequicksearchbox"
+    const val SYSTEM_SERVER_PACKAGE = "android"
+    const val EXTRA_MEDIA_PROJECTION = "android.media.projection.extra.EXTRA_MEDIA_PROJECTION"
     const val FEATURE_LIVE_TRANSLATE = "com.google.android.feature.CONTEXTUAL_SEARCH_LIVE_TRANSLATE"
     const val FEATURE_CONTEXTUAL_SEARCH = "com.google.android.feature.CONTEXTUAL_SEARCH"
     const val PREFS_GROUP = "cts_live_translate"
@@ -14,4 +16,10 @@ object TweaksConfig {
 
     fun isTargetProcess(name: String): Boolean =
         name == TARGET_PACKAGE || name.startsWith("$TARGET_PACKAGE:")
+
+    fun isSystemServerProcess(name: String): Boolean =
+        name == SYSTEM_SERVER_PACKAGE || name == "system" || name == "system_server"
+
+    fun isSupportedReportProcess(name: String): Boolean =
+        isTargetProcess(name) || isSystemServerProcess(name)
 }
