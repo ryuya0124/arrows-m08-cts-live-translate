@@ -40,3 +40,6 @@
 # 実行時に Vector が提供する API の参照を許可する
 -dontwarn io.github.libxposed.api.**
 -dontwarn io.github.libxposed.annotation.**
+
+# xposed-runtime-kit の任意機能である第 2 層の DexKit スキャナーは使用しないため、R8 のクラス欠落警告を抑制する。
+-dontwarn org.luckypray.dexkit.**

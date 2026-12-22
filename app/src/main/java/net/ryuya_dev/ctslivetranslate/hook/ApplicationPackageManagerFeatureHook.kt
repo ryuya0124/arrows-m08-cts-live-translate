@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import android.content.pm.FeatureInfo
 import android.util.Log
+import dev.ryuya.xposedkit.InlineDeoptimizer
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedInterface.Hooker
@@ -45,6 +46,15 @@ internal class ApplicationPackageManagerFeatureHook(
         register("hasSystemFeature", String::class.java, hook = ::hasSystemFeature)
         register("hasSystemFeature", String::class.java, Integer.TYPE, hook = ::hasSystemFeature)
         register("getSystemAvailableFeatures", hook = ::availableFeatures)
+        if (installed > 0) {
+            InlineDeoptimizer.deoptimizeClasses(
+                xposed,
+                owner,
+                onError = { member, error ->
+                    Log.w(TweaksConfig.LOG_TAG, "最適化解除に失敗しました: ${member.name}", error)
+                },
+            )
+        }
         return installed
     }
 

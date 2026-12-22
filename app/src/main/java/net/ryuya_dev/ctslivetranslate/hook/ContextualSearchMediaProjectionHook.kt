@@ -12,6 +12,7 @@ import android.os.IInterface
 import android.os.UserHandle
 import android.util.Log
 import android.view.Display
+import dev.ryuya.xposedkit.InlineDeoptimizer
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedInterface.Chain
 import java.lang.reflect.Field
@@ -52,6 +53,13 @@ internal class ContextualSearchMediaProjectionHook(
                 } catch (error: Throwable) {
                     warn("起動 Intent のフック登録に失敗しました", error)
                 }
+            }
+            if (installed > 0) {
+                InlineDeoptimizer.deoptimizeClasses(
+                    xposed,
+                    owner,
+                    onError = { member, error -> warn("最適化解除に失敗しました: ${member.name}", error) },
+                )
             }
         } catch (error: Throwable) {
             warn("かこって検索サービスを取得できません", error)
