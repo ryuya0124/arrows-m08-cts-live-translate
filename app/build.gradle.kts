@@ -24,8 +24,8 @@ android {
         applicationId = "net.ryuya_dev.ctslivetranslate"
         minSdk = 35
         targetSdk = 36
-        versionCode = 112
-        versionName = "1.1.2"
+        versionCode = 113
+        versionName = "1.1.3"
     }
 
     buildFeatures {
