@@ -24,8 +24,8 @@ android {
         applicationId = "net.ryuya_dev.ctslivetranslate"
         minSdk = 35
         targetSdk = 36
-        versionCode = 113
-        versionName = "1.1.3"
+        versionCode = 114
+        versionName = "1.1.4"
     }
 
     buildFeatures {
@@ -88,7 +88,7 @@ android {
 dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
     implementation("io.github.libxposed:service:102.0.0")
-    implementation("dev.ryuya.xposedkit:xposed-runtime-kit:0.1.0")
+    implementation("dev.ryuya.xposedkit:xposed-runtime-kit:0.2.0")
     implementation("com.google.android.material:material:1.14.0")
 
     testImplementation("junit:junit:4.13.2")

@@ -12,9 +12,12 @@ import android.os.IInterface
 import android.os.UserHandle
 import android.util.Log
 import android.view.Display
+import dev.ryuya.xposedkit.HookTransaction
+import dev.ryuya.xposedkit.HotReloadGate
 import dev.ryuya.xposedkit.InlineDeoptimizer
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedInterface.Chain
+import io.github.libxposed.api.XposedInterface.Hooker
 import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,12 +30,14 @@ internal class ContextualSearchMediaProjectionHook(
     private val xposed: XposedInterface,
     private val onFirstInvocation: () -> Unit,
     private val onDisabled: () -> Unit,
+    private val reloadGate: HotReloadGate = HotReloadGate(),
 ) {
-    @Volatile private var settingsLoaded = false
+    @Volatile internal var settingsLoaded = false
+        private set
     @Volatile var preferences: SharedPreferences? = null
         set(value) {
             field = value
-            settingsLoaded = true
+            settingsLoaded = value != null
         }
 
     private val failures = AtomicInteger()
@@ -41,30 +46,42 @@ internal class ContextualSearchMediaProjectionHook(
     val disabled: Boolean get() = failures.get() >= MAX_FAILURES
 
     fun install(loader: ClassLoader): Int {
-        var installed = 0
+        val transaction = HookTransaction { error -> warn("フックのロールバックに失敗しました", error) }
         try {
             val owner = Class.forName(SERVICE, false, loader)
-            val fields = ServiceFields(owner)
+            val interceptor = createInterceptor(owner)
+            var hasHooks = false
             for (method in owner.declaredMethods) {
                 if (method.name != "getContextualSearchIntent" || method.returnType != Intent::class.java) continue
-                try {
-                    xposed.hook(method).intercept { chain -> intercept(chain, fields) }
-                    installed++
+                val handle = try {
+                    xposed.hook(method).intercept(interceptor)
                 } catch (error: Throwable) {
                     warn("起動 Intent のフック登録に失敗しました", error)
+                    continue
                 }
+                transaction.addHook(handle)
+                hasHooks = true
             }
-            if (installed > 0) {
-                InlineDeoptimizer.deoptimizeClasses(
-                    xposed,
-                    owner,
-                    onError = { member, error -> warn("最適化解除に失敗しました: ${member.name}", error) },
-                )
+            if (!hasHooks) {
+                transaction.rollback()
+                return 0
             }
+            InlineDeoptimizer.deoptimizeClasses(
+                xposed,
+                owner,
+                onError = { member, error -> warn("最適化解除に失敗しました: ${member.name}", error) },
+            )
+            return transaction.commit().size
         } catch (error: Throwable) {
-            warn("かこって検索サービスを取得できません", error)
+            transaction.rollback()
+            warn("かこって検索のフックを初期化できません", error)
+            return 0
         }
-        return installed
+    }
+
+    internal fun createInterceptor(owner: Class<*>): Hooker {
+        val fields = ServiceFields(owner)
+        return Hooker { chain -> reloadGate.invoke(chain) { intercept(chain, fields) } }
     }
 
     private fun intercept(chain: Chain, fields: ServiceFields): Intent? {
@@ -77,9 +94,10 @@ internal class ContextualSearchMediaProjectionHook(
             notify = invoked.compareAndSet(false, true)
             // 初回の読み込み中はオフ設定を尊重できないため、完了まで補完を見送る。
             if (!settingsLoaded) return intent
-            val enabled = preferences?.getBoolean(
+            val prefs = preferences ?: return intent
+            val enabled = prefs.getBoolean(
                 TweaksConfig.KEY_ENABLE_LIVE_TRANSLATE, TweaksConfig.DEFAULT_LIVE_TRANSLATE,
-            ) ?: TweaksConfig.DEFAULT_LIVE_TRANSLATE
+            )
             if (!enabled || intent.action != ACTION || intent.hasExtra(TweaksConfig.EXTRA_MEDIA_PROJECTION)) {
                 return intent
             }

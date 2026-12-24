@@ -5,6 +5,9 @@ import android.app.Application
 import android.content.Context
 import android.os.Binder
 import android.util.Log
+import dev.ryuya.xposedkit.HotReloadGate
+import dev.ryuya.xposedkit.PendingOldHooks
+import dev.ryuya.xposedkit.ProcessGuards
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
@@ -36,6 +39,8 @@ class CtsLiveTranslateModule : XposedModule() {
     private var processName: String? = null
     private var isSystemServer = false
     @Volatile private var generation = 0
+    private val pendingOldHooks = PendingOldHooks { error -> warn("旧フックを解除できませんでした", error) }
+    private val reloadGate = HotReloadGate { error -> warn("ホットリロード終了処理に失敗しました", error) }
     private val scheduler = ScheduledThreadPoolExecutor(1) { task ->
         Thread(task, "CtsLiveTranslate-Guard").apply { isDaemon = true }
     }.apply {
@@ -43,6 +48,10 @@ class CtsLiveTranslateModule : XposedModule() {
         allowCoreThreadTimeOut(true)
         setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
         removeOnCancelPolicy = true
+    }
+
+    init {
+        reloadGate.addRetireAction { scheduler.shutdown() }
     }
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
@@ -64,8 +73,17 @@ class CtsLiveTranslateModule : XposedModule() {
 
     @Synchronized
     override fun onPackageReady(param: PackageReadyParam) {
-        if (isSystemServer || param.packageName != TweaksConfig.TARGET_PACKAGE || host != null) return
+        if (isSystemServer || host != null || param.packageName != TweaksConfig.TARGET_PACKAGE) return
+        if (!param.isFirstPackage || ProcessGuards.isIsolatedProcess()) return
         val name = processName?.takeIf { it.isNotBlank() } ?: Application.getProcessName()
+        if (
+            !ProcessGuards.isEligibleAppProcess(
+                packageName = param.packageName,
+                processName = name,
+                isFirstPackage = param.isFirstPackage,
+                isolated = false,
+            )
+        ) return
         if (!TweaksConfig.isTargetProcess(name)) return
         val info = param.applicationInfo
         val target = Host(
@@ -79,44 +97,42 @@ class CtsLiveTranslateModule : XposedModule() {
     override fun onHotReloading(param: HotReloadingParam): Boolean {
         val current = host ?: return false
         return runCatching {
-            param.setSavedInstanceState(current.save())
-            generation++
-            scheduler.shutdown()
-            true
+            reloadGate.tryRetire {
+                param.setSavedInstanceState(current.save())
+                generation++
+            }
         }.getOrDefault(false)
     }
 
     @Synchronized
     override fun onHotReloaded(param: HotReloadedParam) {
-        try {
-            val state = param.savedInstanceState as? List<*> ?: return
-            val name = state.getOrNull(1) as? String ?: return
-            // v1.0.0 では 5 番目の要素が分割 APK のリストだった。
-            val saved = state.getOrNull(4)
-            val system = saved as? Boolean ?: false
-            if (system != param.isSystemServer) return
-            if (system) {
-                if (name != TweaksConfig.SYSTEM_SERVER_PACKAGE) return
-            } else if (name != param.processName || !TweaksConfig.isTargetProcess(name)) return
-            isSystemServer = system
-            processName = param.processName
-            val target = Host(
-                state.getOrNull(0) as? ClassLoader ?: return,
-                name,
-                state.getOrNull(2) as? String ?: return,
-                state.getOrNull(3) as? String ?: return,
-                (saved as? List<*> ?: state.drop(5)).filterIsInstance<String>(),
-                system,
-            )
-            if (system) initializeSystemServer(target) else initialize(target)
-        } catch (error: Throwable) {
-            warn("ホットリロード後の初期化に失敗しました", error)
-        } finally {
-            // 新しいフックを先に登録する。保護発動時や復元失敗時にも旧世代を残さない。
-            runCatching {
-                param.oldHookHandles.forEach { handle ->
-                    runCatching { handle.unhook() }.onFailure { warn("旧フックを解除できませんでした", it) }
-                }
+        pendingOldHooks.track(param.oldHookHandles)
+        // 新しいフックを先に登録する。保護発動時や復元失敗時にも旧世代を残さない。
+        pendingOldHooks.unhookAfter {
+            try {
+                val state = param.savedInstanceState as? List<*> ?: return
+                val name = state.getOrNull(1) as? String ?: return
+                // v1.0.0 では 5 番目の要素が分割 APK のリストだった。
+                val saved = state.getOrNull(4)
+                val system = saved as? Boolean ?: false
+                if (system != param.isSystemServer) return
+                if (!system && ProcessGuards.isIsolatedProcess()) return
+                if (system) {
+                    if (name != TweaksConfig.SYSTEM_SERVER_PACKAGE) return
+                } else if (name != param.processName || !TweaksConfig.isTargetProcess(name)) return
+                isSystemServer = system
+                processName = param.processName
+                val target = Host(
+                    state.getOrNull(0) as? ClassLoader ?: return,
+                    name,
+                    state.getOrNull(2) as? String ?: return,
+                    state.getOrNull(3) as? String ?: return,
+                    (saved as? List<*> ?: state.drop(5)).filterIsInstance<String>(),
+                    system,
+                )
+                if (system) initializeSystemServer(target) else initialize(target)
+            } catch (error: Throwable) {
+                warn("ホットリロード後の初期化に失敗しました", error)
             }
         }
     }
@@ -134,7 +150,8 @@ class CtsLiveTranslateModule : XposedModule() {
 
         fun loadPreferences() {
             if (hook.preferences == null && generation == expected) {
-                hook.preferences = runCatching { getRemotePreferences(TweaksConfig.PREFS_GROUP) }.getOrNull()
+                val prefs = runCatching { getRemotePreferences(TweaksConfig.PREFS_GROUP) }.getOrNull()
+                if (prefs != null) hook.preferences = prefs
             }
         }
 
@@ -165,9 +182,11 @@ class CtsLiveTranslateModule : XposedModule() {
             this,
             onFirstInvocation = { scheduleReport(0) },
             onDisabled = { scheduleReport(0) },
+            reloadGate = reloadGate,
         )
         // 設定サービスとの初回通信は起動スレッドで行わない。
         scheduler.execute(::loadPreferences)
+        reloadGate.track()
         installed = hook.install(target.loader)
         scheduleReport(15)
         scheduleReport(45)
@@ -201,9 +220,10 @@ class CtsLiveTranslateModule : XposedModule() {
         }
 
         var strikes = attempt.strikes
-        val hook = ApplicationPackageManagerFeatureHook(this, prefs) {
+        val hook = ApplicationPackageManagerFeatureHook(this, prefs, reloadGate) {
             schedule(currentGeneration, 0) { report(target, epoch, false, strikes, false) }
         }
+        reloadGate.track()
         val installed = hook.install(target.loader)
         Log.i(TweaksConfig.LOG_TAG, "${target.processName}: フック登録 $installed 件")
         fun reportCurrent() = report(target, epoch, false, strikes, installed > 0 && !hook.disabled)
@@ -243,8 +263,7 @@ class CtsLiveTranslateModule : XposedModule() {
 
     @SuppressLint("PrivateApi")
     private fun currentSystemContext(): Context? = runCatching {
-        Class.forName("android.app.ActivityThread").getDeclaredMethod("currentSystemContext")
-            .invoke(null) as? Context
+        resolveSystemContext(Class.forName("android.app.ActivityThread"))
     }.getOrNull()
 
     @SuppressLint("PrivateApi")
@@ -252,4 +271,13 @@ class CtsLiveTranslateModule : XposedModule() {
         Class.forName("android.app.ActivityThread").getDeclaredMethod("currentApplication")
             .invoke(null) as? Context
     }.getOrNull()
+
+    companion object {
+        internal fun resolveSystemContext(activityThreadClass: Class<*>): Context? = runCatching {
+            val thread = activityThreadClass.getDeclaredMethod("currentActivityThread")
+                .apply { isAccessible = true }.invoke(null) ?: return@runCatching null
+            activityThreadClass.getDeclaredMethod("getSystemContext")
+                .apply { isAccessible = true }.invoke(thread) as? Context
+        }.getOrNull()
+    }
 }

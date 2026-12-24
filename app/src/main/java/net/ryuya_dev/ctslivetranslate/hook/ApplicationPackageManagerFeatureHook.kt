@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import android.content.pm.FeatureInfo
 import android.util.Log
+import dev.ryuya.xposedkit.HookTransaction
+import dev.ryuya.xposedkit.HotReloadGate
 import dev.ryuya.xposedkit.InlineDeoptimizer
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedInterface.Chain
@@ -15,6 +17,7 @@ import net.ryuya_dev.ctslivetranslate.config.TweaksConfig
 internal class ApplicationPackageManagerFeatureHook(
     private val xposed: XposedInterface,
     private val preferences: SharedPreferences?,
+    private val reloadGate: HotReloadGate = HotReloadGate(),
     private val onDisabled: () -> Unit,
 ) {
     private val failures = AtomicInteger()
@@ -27,35 +30,45 @@ internal class ApplicationPackageManagerFeatureHook(
 
     @SuppressLint("PrivateApi")
     fun install(loader: ClassLoader): Int {
-        val owner = runCatching {
-            Class.forName("android.app.ApplicationPackageManager", false, loader)
-        }.getOrElse {
-            Log.w(TweaksConfig.LOG_TAG, "パッケージ管理クラスを取得できません", it)
-            return 0
-        }
-        var installed = 0
-        fun register(name: String, vararg parameters: Class<*>, hook: Hooker) {
-            runCatching {
-                val method = owner.getDeclaredMethod(name, *parameters)
-                xposed.hook(method).intercept(hook)
-                installed++
-            }.onFailure {
-                Log.w(TweaksConfig.LOG_TAG, "$name (${parameters.size} 引数) の登録をスキップしました", it)
+        val transaction = HookTransaction { error -> warn("フックのロールバックに失敗しました", error) }
+        try {
+            val owner = Class.forName("android.app.ApplicationPackageManager", false, loader)
+            var hasHooks = false
+            fun register(name: String, vararg parameters: Class<*>, hook: Hooker) {
+                val handle = try {
+                    val method = owner.getDeclaredMethod(name, *parameters)
+                    xposed.hook(method).intercept { chain ->
+                        reloadGate.invoke(chain) { hook.intercept(chain) }
+                    }
+                } catch (error: Throwable) {
+                    warn("$name (${parameters.size} 引数) の登録をスキップしました", error)
+                    return
+                }
+                transaction.addHook(handle)
+                hasHooks = true
             }
-        }
-        register("hasSystemFeature", String::class.java, hook = ::hasSystemFeature)
-        register("hasSystemFeature", String::class.java, Integer.TYPE, hook = ::hasSystemFeature)
-        register("getSystemAvailableFeatures", hook = ::availableFeatures)
-        if (installed > 0) {
+            register("hasSystemFeature", String::class.java, hook = ::hasSystemFeature)
+            register("hasSystemFeature", String::class.java, Integer.TYPE, hook = ::hasSystemFeature)
+            register("getSystemAvailableFeatures", hook = ::availableFeatures)
+            if (!hasHooks) {
+                transaction.rollback()
+                return 0
+            }
             InlineDeoptimizer.deoptimizeClasses(
                 xposed,
                 owner,
-                onError = { member, error ->
-                    Log.w(TweaksConfig.LOG_TAG, "最適化解除に失敗しました: ${member.name}", error)
-                },
+                onError = { member, error -> warn("最適化解除に失敗しました: ${member.name}", error) },
             )
+            return transaction.commit().size
+        } catch (error: Throwable) {
+            transaction.rollback()
+            warn("パッケージ管理のフックを初期化できません", error)
+            return 0
         }
-        return installed
+    }
+
+    private fun warn(message: String, error: Throwable) {
+        runCatching { Log.w(TweaksConfig.LOG_TAG, message, error) }
     }
 
     private fun enabled(name: String?): Boolean {
