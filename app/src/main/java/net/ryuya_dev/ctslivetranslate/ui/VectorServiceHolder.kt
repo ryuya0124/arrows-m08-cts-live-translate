@@ -1,6 +1,6 @@
 package net.ryuya_dev.ctslivetranslate.ui
 
-import android.content.SharedPreferences
+import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -13,17 +13,19 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import net.ryuya_dev.ctslivetranslate.BuildConfig
 import net.ryuya_dev.ctslivetranslate.config.TweaksConfig
+import net.ryuya_dev.ctslivetranslate.guard.GuardStatusStore
 
 /** サービス照会とリロード要求を直列化し、画面にはメインスレッドで状態を配信する。 */
-object VectorServiceHolder {
+internal object VectorServiceHolder {
     private const val DEFAULT_SERVICE_WAIT_TIMEOUT_MS = 6_000L
 
     data class State(
         val apiVersion: Int,
-        val preferences: SharedPreferences?,
+        val session: SettingsSession?,
         val googleTargets: List<HookedTarget>?,
         val systemServerTarget: HookedTarget?,
         val requestedPids: Set<Int>,
+        val values: SettingsSession.Values? = session?.confirmed,
     )
 
     fun interface Listener {
@@ -39,7 +41,18 @@ object VectorServiceHolder {
         scheduleTimeout = ::scheduleTimeout,
         executeWork = { worker.execute(it) },
     )
+    // セッションの読み書きは直列ワーカーだけで行い、画面には確定済みの値を渡す。
+    private var settings: SettingsSession? = null
     private var state: State? = null
+    private var pendingService: XposedService? = null
+    private var pendingDelay = 0L
+    private val delayedCheck = Runnable {
+        val service = pendingService
+        pendingService = null
+        if (service != null && listeners.isNotEmpty() && coordinator.current() === service) {
+            triggerAutoHotReloadIfStale()
+        }
+    }
 
     fun initialize() {
         if (!initialized.compareAndSet(false, true)) return
@@ -50,7 +63,11 @@ object VectorServiceHolder {
 
             override fun onServiceDied(service: XposedService) {
                 if (coordinator.onServiceDied(service)) {
-                    main.post { if (coordinator.current() == null) publish(null) }
+                    worker.execute { if (coordinator.current() == null) settings = null }
+                    main.post {
+                        if (pendingService === service) cancelDelayedCheck()
+                        if (coordinator.current() == null) publish(null)
+                    }
                 }
             }
         })
@@ -63,9 +80,65 @@ object VectorServiceHolder {
 
     fun removeListener(listener: Listener) {
         listeners.remove(listener)
+        if (listeners.isEmpty()) cancelDelayedCheck()
+    }
+
+    private fun cancelDelayedCheck() {
+        main.removeCallbacks(delayedCheck)
+        pendingService = null
+    }
+
+    private fun scheduleCheck(service: XposedService, delayMs: Long) {
+        if (listeners.isEmpty() || coordinator.current() !== service) return
+        // 既に完了通知後の早い照会を予約していれば、通常の再照会で遅らせない。
+        if (pendingService === service && pendingDelay < delayMs) return
+        cancelDelayedCheck()
+        pendingService = service
+        pendingDelay = delayMs
+        main.postDelayed(delayedCheck, delayMs)
+    }
+
+    fun save(
+        session: SettingsSession,
+        change: (SettingsSession) -> Boolean,
+        onComplete: (Boolean) -> Unit,
+    ) {
+        val service = coordinator.current()
+        worker.execute {
+            val success = service != null && coordinator.current() === service && settings === session &&
+                runCatching { change(session) }.getOrDefault(false)
+            val values = session.confirmed
+            main.post {
+                val current = state
+                if (success && current?.session === session && coordinator.current() === service) {
+                    publish(current.copy(values = values))
+                }
+                onComplete(success)
+            }
+        }
+    }
+
+    fun loadSummary(context: Context, snapshot: State?, onComplete: (GuardStatusStore.Summary) -> Unit) {
+        val app = context.applicationContext
+        worker.execute {
+            val targets = snapshot?.googleTargets.orEmpty()
+            val summary = runCatching {
+                GuardStatusStore.summary(app, snapshot?.values?.resetEpoch) { report ->
+                    targets.any { target ->
+                        report.processName == target.processName && report.pid == target.pid &&
+                            report.moduleVersion.toLong() == target.loadedVersionCode
+                    }
+                }
+            }.getOrElse {
+                Log.w(TweaksConfig.LOG_TAG, "保護記録を読み込めません", it)
+                GuardStatusStore.Summary()
+            }
+            main.post { onComplete(summary) }
+        }
     }
 
     private fun publish(value: State?) {
+        if (value == null) cancelDelayedCheck()
         state = value
         listeners.toList().forEach { it.onStateChanged(value) }
     }
@@ -74,6 +147,7 @@ object VectorServiceHolder {
         waitForServiceTimeoutMs: Long = DEFAULT_SERVICE_WAIT_TIMEOUT_MS,
         onComplete: (() -> Unit)? = null,
     ) {
+        cancelDelayedCheck()
         coordinator.trigger(waitForServiceTimeoutMs, ::runHotReloadCheck, onComplete)
     }
 
@@ -86,8 +160,10 @@ object VectorServiceHolder {
     private fun runHotReloadCheck(service: XposedService) {
         try {
             val api = service.apiVersion
-            val prefs = runCatching { service.getRemotePreferences(TweaksConfig.PREFS_GROUP) }
-                .onFailure { Log.w(TweaksConfig.LOG_TAG, "設定を取得できません", it) }.getOrNull()
+            val session = runCatching {
+                val prefs = service.getRemotePreferences(TweaksConfig.PREFS_GROUP)
+                settings?.takeIf { it.preferences === prefs } ?: SettingsSession(prefs).also { settings = it }
+            }.onFailure { Log.w(TweaksConfig.LOG_TAG, "設定を取得できません", it) }.getOrNull()
             val targets = runCatching {
                 service.runningTargets.filter {
                     TweaksConfig.isTargetProcess(it.processName) || isSystemServer(it)
@@ -103,7 +179,7 @@ object VectorServiceHolder {
                     try {
                         service.hotReloadModule(target, Bundle()) { _, result ->
                             Log.i(TweaksConfig.LOG_TAG, "自動更新 $key: ${result.status()}")
-                            main.postDelayed({ triggerAutoHotReloadIfStale() }, 500)
+                            main.post { scheduleCheck(service, 500L) }
                         }
                         requested.add(target.pid)
                     } catch (error: Exception) {
@@ -112,16 +188,15 @@ object VectorServiceHolder {
                     }
                 }
                 if (requested.isNotEmpty() || targets.any { it.state == HookedTarget.State.RELOADING }) {
-                    main.postDelayed({
-                        if (listeners.isNotEmpty() && coordinator.current() === service) triggerAutoHotReloadIfStale()
-                    }, 2000)
+                    main.post { scheduleCheck(service, 2_000L) }
                 }
             }
             val google = targets?.filter { TweaksConfig.isTargetProcess(it.processName) }
             val system = targets?.firstOrNull { TweaksConfig.isSystemServerProcess(it.processName) }
                 ?: targets?.firstOrNull(::isSystemServer)
+            val snapshot = State(api, session, google, system, requested)
             main.post {
-                if (coordinator.current() === service) publish(State(api, prefs, google, system, requested))
+                if (coordinator.current() === service) publish(snapshot)
             }
         } catch (error: Exception) {
             Log.w(TweaksConfig.LOG_TAG, "Vector に接続できません", error)

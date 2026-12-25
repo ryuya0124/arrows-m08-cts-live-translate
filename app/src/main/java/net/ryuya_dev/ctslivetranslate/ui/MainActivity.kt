@@ -25,15 +25,50 @@ import net.ryuya_dev.ctslivetranslate.guard.GuardStatusStore
 
 class MainActivity : AppCompatActivity() {
     private val toggles = linkedMapOf<TweakDescriptor, MaterialSwitch>()
+    // 設定アプリは静的スコープの外なので、画面の生成時に端末本来の機能を確認する。
+    private val nativeFeatures by lazy {
+        TweakRegistry.all.filter { packageManager.hasSystemFeature(it.featureName) }.toSet()
+    }
     private var state: VectorServiceHolder.State? = null
     private var binding = false
-    private val serviceListener = VectorServiceHolder.Listener {
-        state = it
+    private var saving = false
+    private var lastConfirmed: SettingsSession.Values? = null
+    private var started = false
+    private var summaryRequest = 0
+    private var summary = GuardStatusStore.Summary()
+    private val serviceListener = VectorServiceHolder.Listener { snapshot ->
+        val previous = state
+        state = snapshot
+        if (snapshot?.values != null) lastConfirmed = snapshot.values
+        val switchesOnly = previous != null && snapshot != null &&
+            previous.googleTargets === snapshot.googleTargets && previous.values != snapshot.values &&
+            previous.values?.resetEpoch == snapshot.values?.resetEpoch
+        if (!switchesOnly) {
+            // PID やリセット世代が変わった画面に古い集計を表示しない。
+            if (previous?.googleTargets != snapshot?.googleTargets ||
+                previous?.systemServerTarget != snapshot?.systemServerTarget ||
+                previous?.values?.resetEpoch != snapshot?.values?.resetEpoch
+            ) summary = GuardStatusStore.Summary()
+            refreshSummary()
+        }
         render()
     }
     private val guardListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        if (started) refreshStatus()
+    }
+
+    private fun refreshStatus() {
         VectorServiceHolder.triggerAutoHotReloadIfStale()
-        render()
+        if (state == null) refreshSummary()
+    }
+
+    private fun refreshSummary() {
+        val request = ++summaryRequest
+        VectorServiceHolder.loadSummary(this, state) { updated ->
+            if (request != summaryRequest || !started || isDestroyed || isFinishing) return@loadSummary
+            summary = updated
+            render()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,23 +88,25 @@ class MainActivity : AppCompatActivity() {
             runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)) }
                 .onFailure { message(R.string.info_error) }
         }
-        findViewById<View>(R.id.refresh).setOnClickListener {
-            VectorServiceHolder.triggerAutoHotReloadIfStale()
-            render()
+        findViewById<View>(R.id.refresh).setOnClickListener { refreshStatus() }
+        findViewById<View>(R.id.reset).setOnClickListener {
+            save(R.string.reset_done, SettingsSession::resetGuard)
         }
-        findViewById<View>(R.id.reset).setOnClickListener { resetGuard() }
         findViewById<TextView>(R.id.version).text = getString(R.string.version, BuildConfig.VERSION_NAME)
         buildToggles()
     }
 
     override fun onStart() {
         super.onStart()
+        started = true
         GuardStatusStore.preferences(this).registerOnSharedPreferenceChangeListener(guardListener)
         VectorServiceHolder.addListener(serviceListener)
         VectorServiceHolder.triggerAutoHotReloadIfStale()
     }
 
     override fun onStop() {
+        started = false
+        summaryRequest++
         VectorServiceHolder.removeListener(serviceListener)
         GuardStatusStore.preferences(this).unregisterOnSharedPreferenceChangeListener(guardListener)
         super.onStop()
@@ -84,12 +121,8 @@ class MainActivity : AppCompatActivity() {
             toggle.setText(descriptor.title)
             toggle.setOnCheckedChangeListener { _, checked ->
                 if (!binding) {
-                    runCatching {
-                        val prefs = checkNotNull(state?.preferences)
-                        prefs.edit().putBoolean(descriptor.prefKey, checked).apply()
-                        if (!descriptor.liveApply) message(R.string.restart)
-                    }.onFailure { message(R.string.save_error) }
-                    render()
+                    val notification = if (descriptor.liveApply) R.string.save_done else R.string.restart
+                    save(notification) { it.setEnabled(descriptor, checked) }
                 }
             }
             toggles[descriptor] = toggle
@@ -97,39 +130,37 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun resetGuard() {
-        val prefs = state?.preferences ?: return
-        runCatching {
-            val key = TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH
-            val next = maxOf(System.currentTimeMillis(), prefs.getLong(key, 0L) + 1)
-            prefs.edit().putLong(key, next).apply()
-        }.onSuccess {
+    private fun save(successMessage: Int, change: (SettingsSession) -> Boolean) {
+        val session = state?.session
+        if (session == null || saving) {
             render()
-            message(R.string.reset_done)
-        }.onFailure { message(R.string.save_error) }
+            return
+        }
+        saving = true
+        render()
+        VectorServiceHolder.save(session, change) complete@{ success ->
+            if (isDestroyed || isFinishing) return@complete
+            saving = false
+            if (!started) return@complete
+            render()
+            message(if (success) successMessage else R.string.save_error)
+        }
     }
 
     private fun render() {
         val snapshot = state
-        val prefs = snapshot?.preferences
-        val epoch = runCatching { prefs?.getLong(TweaksConfig.KEY_CRASH_GUARD_RESET_EPOCH, 0L) }.getOrNull()
-        val summary = GuardStatusStore.summary(this, epoch)
+        val values = snapshot?.values
         findViewById<TextView>(R.id.connection).setText(
             if (snapshot == null) R.string.disconnected else R.string.connected,
         )
         findViewById<TextView>(R.id.connection_detail).text = when {
             snapshot == null -> getString(R.string.enable_vector)
             snapshot.apiVersion < 102 -> getString(R.string.api_required, snapshot.apiVersion)
-            prefs == null -> getString(R.string.prefs_error)
+            values == null -> getString(R.string.prefs_error)
             else -> getString(R.string.connection_detail, snapshot.apiVersion)
         }
         val targets = snapshot?.googleTargets
-        val activeCount = targets.orEmpty().count { target ->
-            summary.reports.any {
-                it.processName == target.processName && it.pid == target.pid &&
-                    !it.blocked && it.hooksActive && it.moduleVersion.toLong() == target.loadedVersionCode
-            }
-        }
+        val activeCount = summary.activeCount
         findViewById<TextView>(R.id.target_status).text = when {
             snapshot == null -> getString(R.string.unknown)
             targets == null -> getString(R.string.targets_error)
@@ -153,12 +184,13 @@ class MainActivity : AppCompatActivity() {
                 R.string.system_reloading
             system.state == HookedTarget.State.FAILED -> R.string.system_reload_failed
             VectorServiceHolder.isStale(system) -> R.string.system_stale
-            report != null && report.pid == system.pid && report.moduleVersion.toLong() == system.loadedVersionCode &&
-                !report.hooksActive -> R.string.system_inactive
+            report == null || report.pid <= 0 || report.pid != system.pid ||
+                report.moduleVersion.toLong() != system.loadedVersionCode -> R.string.system_unknown
+            !report.hooksActive -> R.string.system_inactive
             else -> R.string.system_running
         })
-        findViewById<TextView>(R.id.guard_status).text = when {
-            !summary.hasReports -> getString(R.string.no_reports)
+        val currentStatus = when {
+            summary.reports.isEmpty() -> getString(R.string.no_reports)
             summary.blockedProcesses.isNotEmpty() -> getString(
                 R.string.blocked, summary.blockedProcesses.joinToString("\n"), summary.maxStrikes,
             )
@@ -166,25 +198,30 @@ class MainActivity : AppCompatActivity() {
             summary.maxStrikes > 0 -> getString(R.string.checking, summary.maxStrikes, CrashGuard.MAX_STRIKES)
             else -> getString(R.string.healthy)
         }
-        findViewById<View>(R.id.reset).isEnabled = prefs != null
+        findViewById<TextView>(R.id.guard_status).text = buildString {
+            append(currentStatus)
+            for (record in summary.history) {
+                val label = if (record.blocked) R.string.past_safe_mode else R.string.past_strikes
+                append('\n').append(getString(label, record.processName, record.strikes))
+            }
+        }
+        findViewById<View>(R.id.reset).isEnabled = values != null && !saving
 
         binding = true
         try {
             toggles.forEach { (descriptor, toggle) ->
-                toggle.isEnabled = prefs != null
-                toggle.isChecked = runCatching {
-                    prefs?.getBoolean(descriptor.prefKey, descriptor.defaultValue)
-                }.getOrNull() ?: descriptor.defaultValue
+                toggle.isEnabled = values != null && !saving
+                val confirmed = lastConfirmed?.switches?.get(descriptor.prefKey) ?: descriptor.defaultValue
+                if (!saving) toggle.isChecked = confirmed
                 val id = if (descriptor.featureName == TweaksConfig.FEATURE_LIVE_TRANSLATE) {
                     R.id.live_value
                 } else {
                     R.id.search_value
                 }
-                // 設定アプリは静的スコープの外なので、ここでは OS 本来の機能を確認できる。
                 findViewById<TextView>(id).setText(when {
-                    packageManager.hasSystemFeature(descriptor.featureName) -> R.string.present
-                    prefs != null && toggle.isChecked && activeCount > 0 -> R.string.supplemented
-                    prefs != null && toggle.isChecked -> R.string.configured
+                    descriptor in nativeFeatures -> R.string.present
+                    values != null && confirmed && activeCount > 0 -> R.string.supplemented
+                    values != null && confirmed -> R.string.configured
                     else -> R.string.absent
                 })
             }

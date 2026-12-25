@@ -43,6 +43,42 @@ class CrashGuardTest {
     }
 
     @Test
+    fun malformedPropertiesOrInvalidFieldsAreReplacedOnNextAttempt() {
+        file.parentFile!!.mkdirs()
+        for (corrupt in listOf(
+            "hostSignature=\\u00xt",
+            "moduleVersion=$VERSION\nhostSignature=$HOST\nstrikes=three",
+            "moduleVersion=$VERSION\nhostSignature=$HOST\nstrikes=3\ndisabled=invalid",
+            "moduleVersion=$VERSION\nhostSignature=$HOST\nstrikes=42",
+            "moduleVersion=$VERSION\nhostSignature=$HOST\nstrikes=3\nresetEpoch=bad",
+        )) {
+            file.writeText(corrupt)
+            val attempt = begin("recovered")
+            assertEquals(CrashGuard.Attempt(file, HOST, EPOCH, 1, false), attempt)
+            assertEquals("recovered", properties().getProperty("processId"))
+            assertTrue(CrashGuard.markHealthy(attempt, VERSION, "recovered"))
+        }
+    }
+
+    @Test
+    fun corruptionBeforeHealthyDoesNotValidateAnUnknownAttempt() {
+        val attempt = begin("p1")
+        file.writeText("processId=\\uBROKEN")
+        assertFalse(CrashGuard.markHealthy(attempt, VERSION, "p1"))
+        assertEquals(1, begin("p2").strikes)
+    }
+
+    @Test
+    fun zeroEpochPreservesGuardForANewProcess() {
+        begin("p1")
+        val attempt = begin("p2", resetEpoch = 0L)
+        assertEquals(EPOCH, attempt.resetEpoch)
+        assertEquals(2, attempt.strikes)
+        begin("p3", resetEpoch = 0L)
+        assertTrue(begin("p4", resetEpoch = 0L).blocked)
+    }
+
+    @Test
     fun legacyFileAtLimitStillBlocksOtherProcesses() {
         file.parentFile!!.mkdirs()
         file.writeText(

@@ -11,6 +11,7 @@ import net.ryuya_dev.ctslivetranslate.config.TweaksConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -31,12 +32,14 @@ class ContextualSearchMediaProjectionHookTest {
 
     private val gate = HotReloadGate().apply { track() }
     private var notifications = 0
+    private var nowMs = 0L
     private val reads = mutableListOf<List<Any?>>()
     private val hook = ContextualSearchMediaProjectionHook(
         xposed = proxy<XposedInterface> { _, method, _ -> error("想定外の呼び出し: ${method.name}") },
         onFirstInvocation = { notifications++ },
         onDisabled = {},
         reloadGate = gate,
+        retry = SettingsRetry { nowMs },
     )
     private val interceptor = hook.createInterceptor(Any::class.java)
 
@@ -55,6 +58,64 @@ class ContextualSearchMediaProjectionHookTest {
         }
         assertSame(original, interceptor.intercept(chain))
         assertEquals(listOf("proceed"), calls)
+    }
+
+    @Test
+    fun originalFailureIsPropagatedOncePerCallWithoutDisablingTheHook() {
+        val original = IllegalStateException("元の処理の例外")
+        var calls = 0
+        val chain = proxy<Chain> { _, method, _ ->
+            check(method.name == "proceed")
+            calls++
+            throw original
+        }
+        hook.preferences = preferences(true)
+        repeat(6) {
+            assertSame(original, assertThrows(IllegalStateException::class.java) { interceptor.intercept(chain) })
+            assertFalse(hook.disabled)
+        }
+        assertEquals(6, calls)
+        assertEquals(0, notifications)
+        val intent = ProbeIntent()
+        intercept(intent)
+        assertEquals(1, intent.actionReads)
+    }
+
+    @Test
+    fun missingSettingsRetryInBurstsAndKeepFirstLoadedNotification() {
+        val intent = ProbeIntent()
+        for (time in listOf(0L, 0L, 4_999L, 5_000L, 10_000L, 15_000L, 69_999L)) {
+            nowMs = time
+            intercept(intent)
+        }
+        assertEquals(3, notifications)
+        nowMs = 70_000L
+        intercept(intent)
+        assertEquals(4, notifications)
+        assertEquals(0, intent.actionReads)
+
+        hook.preferences = preferences(false)
+        repeat(2) { intercept(intent) }
+        assertEquals(5, notifications)
+        assertEquals(2, reads.size)
+        assertEquals(0, intent.actionReads)
+    }
+
+    @Test
+    fun activeStatusRequiresInstallationAndLoadedSettingsAndStopsAfterFiveModuleFailures() {
+        assertFalse(hook.isActive(1))
+        hook.preferences = preferences(false)
+        assertFalse(hook.isActive(0))
+        assertTrue(hook.isActive(1))
+        hook.preferences = proxy<SharedPreferences> { _, _, _ -> error("設定の読み取り失敗") }
+        repeat(4) { intercept(ProbeIntent()) }
+        assertTrue(hook.isActive(1))
+        val original = IllegalArgumentException("元の処理の例外")
+        val chain = proxy<Chain> { _, _, _ -> throw original }
+        assertSame(original, assertThrows(IllegalArgumentException::class.java) { interceptor.intercept(chain) })
+        assertTrue(hook.isActive(1))
+        intercept(ProbeIntent())
+        assertFalse(hook.isActive(1))
     }
 
     @Test

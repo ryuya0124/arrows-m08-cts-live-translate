@@ -47,6 +47,7 @@ class GuardStatusProvider : ContentProvider() {
                 updatedAt = System.currentTimeMillis(),
                 pid = Binder.getCallingPid(),
                 hooksActive = extras.getBoolean("hooksActive"),
+                bootCount = GuardStatusStore.bootCount(ctx),
             ),
         )
         return Bundle.EMPTY

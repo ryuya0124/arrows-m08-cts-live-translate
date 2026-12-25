@@ -10,21 +10,20 @@ import dev.ryuya.xposedkit.InlineDeoptimizer
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedInterface.Hooker
+import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicInteger
 import net.ryuya_dev.ctslivetranslate.config.TweaksConfig
 
 /** Google アプリのプロセス内でのみ、端末機能の問い合わせ結果を補う。 */
 internal class ApplicationPackageManagerFeatureHook(
     private val xposed: XposedInterface,
-    private val preferences: SharedPreferences?,
+    @Volatile var preferences: SharedPreferences?,
     private val reloadGate: HotReloadGate = HotReloadGate(),
+    private val onSettingsMissing: () -> Unit = {},
     private val onDisabled: () -> Unit,
 ) {
     private val failures = AtomicInteger()
-    private val features = listOf(
-        TweaksConfig.FEATURE_LIVE_TRANSLATE,
-        TweaksConfig.FEATURE_CONTEXTUAL_SEARCH,
-    )
+    private val retry = SettingsRetry()
 
     val disabled: Boolean get() = failures.get() >= MAX_FAILURES
 
@@ -33,10 +32,11 @@ internal class ApplicationPackageManagerFeatureHook(
         val transaction = HookTransaction { error -> warn("フックのロールバックに失敗しました", error) }
         try {
             val owner = Class.forName("android.app.ApplicationPackageManager", false, loader)
-            var hasHooks = false
+            val installed = mutableListOf<Method>()
             fun register(name: String, vararg parameters: Class<*>, hook: Hooker) {
+                val method: Method
                 val handle = try {
-                    val method = owner.getDeclaredMethod(name, *parameters)
+                    method = owner.getDeclaredMethod(name, *parameters)
                     xposed.hook(method).intercept { chain ->
                         reloadGate.invoke(chain) { hook.intercept(chain) }
                     }
@@ -45,18 +45,18 @@ internal class ApplicationPackageManagerFeatureHook(
                     return
                 }
                 transaction.addHook(handle)
-                hasHooks = true
+                installed.add(method)
             }
             register("hasSystemFeature", String::class.java, hook = ::hasSystemFeature)
             register("hasSystemFeature", String::class.java, Integer.TYPE, hook = ::hasSystemFeature)
             register("getSystemAvailableFeatures", hook = ::availableFeatures)
-            if (!hasHooks) {
+            if (installed.isEmpty()) {
                 transaction.rollback()
                 return 0
             }
-            InlineDeoptimizer.deoptimizeClasses(
+            InlineDeoptimizer.deoptimizeExecutables(
                 xposed,
-                owner,
+                installed,
                 onError = { member, error -> warn("最適化解除に失敗しました: ${member.name}", error) },
             )
             return transaction.commit().size
@@ -67,46 +67,53 @@ internal class ApplicationPackageManagerFeatureHook(
         }
     }
 
-    private fun warn(message: String, error: Throwable) {
-        runCatching { Log.w(TweaksConfig.LOG_TAG, message, error) }
-    }
-
-    private fun enabled(name: String?): Boolean {
-        val key: String
-        val defaultValue: Boolean
-        when (name) {
-            TweaksConfig.FEATURE_LIVE_TRANSLATE -> {
-                key = TweaksConfig.KEY_ENABLE_LIVE_TRANSLATE
-                defaultValue = TweaksConfig.DEFAULT_LIVE_TRANSLATE
-            }
-            TweaksConfig.FEATURE_CONTEXTUAL_SEARCH -> {
-                key = TweaksConfig.KEY_ENABLE_CONTEXTUAL_SEARCH
-                defaultValue = TweaksConfig.DEFAULT_CONTEXTUAL_SEARCH
-            }
-            else -> return false
+    private fun settings(): SharedPreferences? {
+        val current = preferences
+        if (current == null && retry.tryAcquire()) {
+            runCatching(onSettingsMissing).onFailure { warn("設定の再取得を予約できません", it) }
         }
-        return preferences?.getBoolean(key, defaultValue) ?: defaultValue
+        return current
     }
 
-    private fun hasSystemFeature(chain: Chain): Any? {
-        val supported = guarded(false) { enabled(chain.getArg(0) as? String) }
+    internal fun hasSystemFeature(chain: Chain): Any? {
+        val supported = guarded(false) {
+            val args = chain.args
+            if ((args.getOrNull(1) as? Int ?: 0) > 0) return@guarded false
+            when (args[0]) {
+                TweaksConfig.FEATURE_LIVE_TRANSLATE -> settings()?.getBoolean(
+                    TweaksConfig.KEY_ENABLE_LIVE_TRANSLATE, TweaksConfig.DEFAULT_LIVE_TRANSLATE,
+                ) == true
+                TweaksConfig.FEATURE_CONTEXTUAL_SEARCH -> settings()?.getBoolean(
+                    TweaksConfig.KEY_ENABLE_CONTEXTUAL_SEARCH, TweaksConfig.DEFAULT_CONTEXTUAL_SEARCH,
+                ) == true
+                else -> false
+            }
+        }
         return if (supported) true else chain.proceed()
     }
 
-    private fun availableFeatures(chain: Chain): Any? {
+    internal fun availableFeatures(chain: Chain): Any? {
         // 元の呼び出しは例外保護の外で一度だけ実行する。元の例外もそのまま呼び出し側へ渡す。
         val original = chain.proceed()
         if (disabled || original !is Array<*>) return original
         return guarded<Any?>(original) {
-            val missing = features.filter { name ->
-                enabled(name) && original.none { (it as? FeatureInfo)?.name == name }
+            val prefs = settings() ?: return@guarded original
+            var addLive = prefs.getBoolean(TweaksConfig.KEY_ENABLE_LIVE_TRANSLATE, TweaksConfig.DEFAULT_LIVE_TRANSLATE)
+            var addSearch = prefs.getBoolean(
+                TweaksConfig.KEY_ENABLE_CONTEXTUAL_SEARCH, TweaksConfig.DEFAULT_CONTEXTUAL_SEARCH,
+            )
+            for (feature in original) {
+                if (!addLive && !addSearch) break
+                when ((feature as? FeatureInfo)?.name) {
+                    TweaksConfig.FEATURE_LIVE_TRANSLATE -> addLive = false
+                    TweaksConfig.FEATURE_CONTEXTUAL_SEARCH -> addSearch = false
+                }
             }
-            if (missing.isEmpty()) return@guarded original
-            val result = arrayOfNulls<FeatureInfo>(original.size + missing.size)
+            if (!addLive && !addSearch) return@guarded original
+            val result = arrayOfNulls<FeatureInfo>(original.size + if (addLive && addSearch) 2 else 1)
             System.arraycopy(original, 0, result, 0, original.size)
-            missing.forEachIndexed { index, featureName ->
-                result[original.size + index] = FeatureInfo().apply { name = featureName }
-            }
+            if (addLive) result[original.size] = FeatureInfo().apply { name = TweaksConfig.FEATURE_LIVE_TRANSLATE }
+            if (addSearch) result[result.lastIndex] = FeatureInfo().apply { name = TweaksConfig.FEATURE_CONTEXTUAL_SEARCH }
             result
         }
     }
@@ -120,10 +127,11 @@ internal class ApplicationPackageManagerFeatureHook(
             if (disabled) fallback else result
         } catch (error: Throwable) {
             val before = failures.getAndUpdate { if (it < MAX_FAILURES) it + 1 else it }
-            if (before < MAX_FAILURES) Log.w(TweaksConfig.LOG_TAG, "機能判定に失敗しました", error)
+            if (before < MAX_FAILURES) warn("機能判定に失敗しました", error)
             if (before == MAX_FAILURES - 1) {
-                Log.e(TweaksConfig.LOG_TAG, "機能判定を停止しました")
-                runCatching { onDisabled() }
+                runCatching { Log.e(TweaksConfig.LOG_TAG, "機能判定を停止しました") }
+                    .onFailure { warn("停止ログを記録できません", it) }
+                runCatching(onDisabled).onFailure { warn("停止を通知できません", it) }
             }
             fallback
         }

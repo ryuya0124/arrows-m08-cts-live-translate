@@ -41,12 +41,15 @@
     <string name="guard_title">Google アプリのクラッシュ保護</string>
     <string name="no_reports">Google アプリからの報告を待っています。</string>
     <string name="blocked">セーフモード発動中（最大 %2$d 回）\n%1$s\nリセット後に Google アプリを再起動してください。</string>
+    <string name="past_safe_mode">過去のセーフモード記録　%1$s（%2$d 回）</string>
+    <string name="past_strikes">過去の起動試行記録　%1$s（%2$d 回）</string>
     <string name="hooks_inactive">フックが停止しているプロセスがあります。Google アプリを再起動してください。</string>
     <string name="checking">安定稼働を確認中（起動試行は最大 %1$d / %2$d 回）</string>
     <string name="healthy">正常稼働 ・ セーフモードの報告はありません。</string>
     <string name="reset">クラッシュ保護をリセット</string>
     <string name="reset_done">リセットを設定しました。Google アプリを再起動してください。</string>
     <string name="restart">Google アプリを再起動してください。</string>
+    <string name="save_done">設定を保存しました。</string>
     <string name="save_error">設定を保存できませんでした。</string>
     <string name="guide">使い方</string>
     <string name="step_one">1. 初回は Vector でモジュールを有効にしてから、端末を 1 回再起動します。</string>

@@ -20,6 +20,7 @@ import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedInterface.Hooker
 import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import net.ryuya_dev.ctslivetranslate.config.TweaksConfig
@@ -31,26 +32,24 @@ internal class ContextualSearchMediaProjectionHook(
     private val onFirstInvocation: () -> Unit,
     private val onDisabled: () -> Unit,
     private val reloadGate: HotReloadGate = HotReloadGate(),
+    private val retry: SettingsRetry = SettingsRetry(),
 ) {
-    @Volatile internal var settingsLoaded = false
-        private set
     @Volatile var preferences: SharedPreferences? = null
-        set(value) {
-            field = value
-            settingsLoaded = value != null
-        }
+    internal val settingsLoaded: Boolean get() = preferences != null
 
     private val failures = AtomicInteger()
     private val invoked = AtomicBoolean()
     private val attached = AtomicBoolean()
     val disabled: Boolean get() = failures.get() >= MAX_FAILURES
 
+    fun isActive(installed: Int): Boolean = installed > 0 && settingsLoaded && !disabled
+
     fun install(loader: ClassLoader): Int {
         val transaction = HookTransaction { error -> warn("フックのロールバックに失敗しました", error) }
         try {
             val owner = Class.forName(SERVICE, false, loader)
             val interceptor = createInterceptor(owner)
-            var hasHooks = false
+            val installed = mutableListOf<Method>()
             for (method in owner.declaredMethods) {
                 if (method.name != "getContextualSearchIntent" || method.returnType != Intent::class.java) continue
                 val handle = try {
@@ -60,15 +59,15 @@ internal class ContextualSearchMediaProjectionHook(
                     continue
                 }
                 transaction.addHook(handle)
-                hasHooks = true
+                installed.add(method)
             }
-            if (!hasHooks) {
+            if (installed.isEmpty()) {
                 transaction.rollback()
                 return 0
             }
-            InlineDeoptimizer.deoptimizeClasses(
+            InlineDeoptimizer.deoptimizeExecutables(
                 xposed,
-                owner,
+                installed,
                 onError = { member, error -> warn("最適化解除に失敗しました: ${member.name}", error) },
             )
             return transaction.commit().size
@@ -85,16 +84,17 @@ internal class ContextualSearchMediaProjectionHook(
     }
 
     private fun intercept(chain: Chain, fields: ServiceFields): Intent? {
-        var original: Intent? = null
-        var notify = false
+        // 元の例外は補完失敗に含めず、そのまま呼び出し元へ渡す。
+        val intent = chain.proceed() as? Intent ?: return null
+        if (disabled) return intent
+        val prefs = preferences
+        if (prefs == null) {
+            // 未取得時は初回通知を消費せず、問い合わせの集中時だけ再試行を抑える。
+            if (retry.tryAcquire()) notifyInvocation()
+            return intent
+        }
+        var notify = invoked.compareAndSet(false, true)
         try {
-            val intent = chain.proceed() as? Intent ?: return null
-            original = intent
-            if (disabled) return intent
-            notify = invoked.compareAndSet(false, true)
-            // 初回の読み込み中はオフ設定を尊重できないため、完了まで補完を見送る。
-            if (!settingsLoaded) return intent
-            val prefs = preferences ?: return intent
             val enabled = prefs.getBoolean(
                 TweaksConfig.KEY_ENABLE_LIVE_TRANSLATE, TweaksConfig.DEFAULT_LIVE_TRANSLATE,
             )
@@ -123,72 +123,98 @@ internal class ContextualSearchMediaProjectionHook(
             if (attached.compareAndSet(false, true)) {
                 notify = true
                 runCatching { Log.i(TweaksConfig.LOG_TAG, "画面共有情報を補完しました") }
+                    .onFailure { warn("補完ログを記録できません", it) }
             }
         } catch (error: Throwable) {
-            runCatching {
-                val before = failures.getAndUpdate { if (it < MAX_FAILURES) it + 1 else it }
-                if (before < MAX_FAILURES) warn("画面共有情報の補完に失敗しました", error)
-                if (before == MAX_FAILURES - 1) onDisabled()
+            val before = failures.getAndUpdate { if (it < MAX_FAILURES) it + 1 else it }
+            if (before < MAX_FAILURES) warn("画面共有情報の補完に失敗しました", error)
+            if (before == MAX_FAILURES - 1) {
+                runCatching(onDisabled).onFailure { warn("停止を通知できません", it) }
             }
         } finally {
             // 初回がスキップされた場合は、初めて補完できたときにも報告の機会を設ける。
-            if (notify) runCatching(onFirstInvocation)
+            if (notify) notifyInvocation()
         }
-        return original
+        return intent
+    }
+
+    private fun notifyInvocation() {
+        runCatching(onFirstInvocation).onFailure { warn("起動を通知できません", it) }
+    }
+
+    private val getDisplayId by lazy {
+        runCatching { Class.forName(CONFIG).getMethod("getDisplayId") }.getOrNull()
     }
 
     private fun displayId(args: List<*>): Int {
         val config = args.firstOrNull { it?.javaClass?.name == CONFIG } ?: return Display.DEFAULT_DISPLAY
         return runCatching {
-            (config.javaClass.getMethod("getDisplayId").invoke(config) as? Int)?.takeIf { it >= 0 }
+            (getDisplayId?.invoke(config) as? Int)?.takeIf { it >= 0 }
         }.getOrNull() ?: Display.DEFAULT_DISPLAY
     }
 
-    /** サービスのフィールドだけを保持し、ユーザーごとの UID は毎回解決する。 */
+    /** サービスのメンバーだけを保持し、ユーザーごとの UID は毎回解決する。 */
     private class ServiceFields(owner: Class<*>) {
         private val context = owner.field("mContext")
         private val internalManager = owner.field("mPackageManager")
-
-        private fun Class<*>.field(name: String): Field? = runCatching {
-            getDeclaredField(name).apply { isAccessible = true }
+        private val getUidAsUser = runCatching {
+            PackageManager::class.java.getMethod("getPackageUidAsUser", String::class.java, Integer.TYPE)
+        }.getOrNull()
+        private val getInternalUid = runCatching {
+            internalManager?.type?.getMethod("getPackageUid", String::class.java, java.lang.Long.TYPE, Integer.TYPE)
         }.getOrNull()
 
         fun uid(service: Any, name: String, userId: Int): Int? {
             val manager = runCatching { (context?.get(service) as? Context)?.packageManager }.getOrNull()
             if (manager != null) {
                 runCatching {
-                    PackageManager::class.java.getMethod("getPackageUidAsUser", String::class.java, Integer.TYPE)
-                        .invoke(manager, name, userId) as Int
+                    getUidAsUser?.invoke(manager, name, userId) as? Int
                 }.getOrNull()?.takeIf { it >= 0 }?.let { return it }
             }
             runCatching {
                 val field = internalManager ?: return@runCatching null
-                field.type.getMethod("getPackageUid", String::class.java, java.lang.Long.TYPE, Integer.TYPE)
-                    .invoke(field.get(service), name, 0L, userId) as Int
+                getInternalUid?.invoke(field.get(service), name, 0L, userId) as? Int
             }.getOrNull()?.takeIf { it >= 0 }?.let { return it }
             if (userId != 0) return null
             return runCatching { manager?.getPackageUid(name, 0) }.getOrNull()?.takeIf { it >= 0 }
         }
     }
 
-    private fun createProjection(uid: Int, name: String, displayId: Int): IBinder? {
-        val service = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java)
-            .invoke(null, "media_projection") as? IBinder ?: return null
-        val manager = Class.forName("$MANAGER\$Stub").getMethod("asInterface", IBinder::class.java)
-            .invoke(null, service) ?: return null
-        val type = Class.forName(MANAGER)
-        val parameters = arrayOf(Integer.TYPE, String::class.java, Integer.TYPE, java.lang.Boolean.TYPE)
-        // 呼び出し自体が失敗した場合、別の形式で同じ要求を再実行しない。
-        val withDisplay = try {
-            type.getMethod("createProjection", *parameters, Integer.TYPE)
-        } catch (_: NoSuchMethodException) {
-            null
+    // 必須メソッドは解決失敗も保存する。サービス本体や権限判定結果は再利用しない。
+    private val getService by lazy {
+        runCatching { Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java) }
+    }
+    private val asInterface by lazy {
+        runCatching { Class.forName("$MANAGER\$Stub").getMethod("asInterface", IBinder::class.java) }
+    }
+    private val createProjectionMethod by lazy {
+        runCatching {
+            val type = Class.forName(MANAGER)
+            val parameters = arrayOf(Integer.TYPE, String::class.java, Integer.TYPE, java.lang.Boolean.TYPE)
+            try {
+                type.getMethod("createProjection", *parameters, Integer.TYPE)
+            } catch (_: NoSuchMethodException) {
+                type.getMethod("createProjection", *parameters)
+            }
         }
+    }
+    private val setRecordingOverlay by lazy {
+        runCatching {
+            Class.forName("android.media.projection.IMediaProjection")
+                .getMethod("setRecordingOverlay", java.lang.Boolean.TYPE)
+        }.getOrNull()
+    }
+
+    private fun createProjection(uid: Int, name: String, displayId: Int): IBinder? {
+        val service = getService.getOrThrow().invoke(null, "media_projection") as? IBinder ?: return null
+        val manager = asInterface.getOrThrow().invoke(null, service) ?: return null
+        val method = createProjectionMethod.getOrThrow()
+        // 呼び出し自体が失敗した場合、別の形式で同じ要求を再実行しない。
         val projection = try {
-            if (withDisplay != null) {
-                withDisplay.invoke(manager, uid, name, 0, false, displayId)
+            if (method.parameterCount == 5) {
+                method.invoke(manager, uid, name, 0, false, displayId)
             } else {
-                type.getMethod("createProjection", *parameters).invoke(manager, uid, name, 0, false)
+                method.invoke(manager, uid, name, 0, false)
             }
         } catch (error: InvocationTargetException) {
             val cause = error.targetException
@@ -200,11 +226,35 @@ internal class ContextualSearchMediaProjectionHook(
                 throw error
             }
         } as? IInterface ?: return null
-        runCatching {
-            Class.forName("android.media.projection.IMediaProjection")
-                .getMethod("setRecordingOverlay", java.lang.Boolean.TYPE).invoke(projection, true)
+        try {
+            setRecordingOverlay?.invoke(projection, true)
+        } catch (_: Throwable) {
+            // オーバーレイ非対応の端末でも作成済みの情報は返す。
         }
         return projection.asBinder()
+    }
+
+    // 実装クラスが異なる場合は別々に解決し、存在しないメンバーも記録する。
+    private val outerFields = object : ClassValue<Field?>() {
+        override fun computeValue(type: Class<*>) = type.field("this\$0")
+    }
+    private val serviceMembers = object : ClassValue<ProjectionMembers>() {
+        override fun computeValue(type: Class<*>) = ProjectionMembers(type)
+    }
+
+    private class ProjectionMembers(owner: Class<*>) {
+        val context = owner.field("mContext")
+        val createInternal = runCatching {
+            val parameters = arrayOf(
+                Integer.TYPE, String::class.java, Integer.TYPE, java.lang.Boolean.TYPE, UserHandle::class.java,
+            )
+            val method = try {
+                owner.getDeclaredMethod("createProjectionInternal", *parameters, Integer.TYPE)
+            } catch (_: NoSuchMethodException) {
+                owner.getDeclaredMethod("createProjectionInternal", *parameters)
+            }
+            method.apply { isAccessible = true }
+        }
     }
 
     private fun createProjectionViaSystemSelf(
@@ -214,10 +264,9 @@ internal class ContextualSearchMediaProjectionHook(
         displayId: Int,
         originalError: SecurityException,
     ): Any? {
-        val outer = binderService.javaClass.getDeclaredField("this\$0").apply { isAccessible = true }
-            .get(binderService) ?: throw originalError
-        val serviceContext = outer.javaClass.getDeclaredField("mContext").apply { isAccessible = true }
-            .get(outer) as? Context ?: throw originalError
+        val outer = outerFields.get(binderService.javaClass)?.get(binderService) ?: throw originalError
+        val members = serviceMembers.get(outer.javaClass)
+        val serviceContext = members.context?.get(outer) as? Context ?: throw originalError
         if (serviceContext.checkCallingOrSelfPermission(PERMISSION_MANAGE_MEDIA_PROJECTION) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -229,34 +278,19 @@ internal class ContextualSearchMediaProjectionHook(
                 PERMISSION_INTERACT_ACROSS_USERS_FULL, "createProjection",
             )
         }
-        val owner = outer.javaClass
-        val baseParams = arrayOf(
-            Integer.TYPE,
-            String::class.java,
-            Integer.TYPE,
-            java.lang.Boolean.TYPE,
-            UserHandle::class.java,
-        )
-        val withDisplay = try {
-            owner.getDeclaredMethod("createProjectionInternal", *baseParams, Integer.TYPE)
-                .apply { isAccessible = true }
-        } catch (_: NoSuchMethodException) {
-            null
-        }
-        return if (withDisplay != null) {
-            withDisplay.invoke(outer, uid, name, 0, false, targetUser, displayId)
+        val method = members.createInternal.getOrThrow()
+        return if (method.parameterCount == 6) {
+            method.invoke(outer, uid, name, 0, false, targetUser, displayId)
         } else {
-            owner.getDeclaredMethod("createProjectionInternal", *baseParams)
-                .apply { isAccessible = true }
-                .invoke(outer, uid, name, 0, false, targetUser)
+            method.invoke(outer, uid, name, 0, false, targetUser)
         }
-    }
-
-    private fun warn(message: String, error: Throwable) {
-        runCatching { Log.w(TweaksConfig.LOG_TAG, message, error) }
     }
 
     private companion object {
+        fun Class<*>.field(name: String): Field? = runCatching {
+            getDeclaredField(name).apply { isAccessible = true }
+        }.getOrNull()
+
         const val MAX_FAILURES = 5
         const val SERVICE = "com.android.server.contextualsearch.ContextualSearchManagerService"
         const val CONFIG = "android.app.contextualsearch.ContextualSearchConfig"

@@ -46,12 +46,15 @@
     <string name="guard_title">Google app crash protection</string>
     <string name="no_reports">Waiting for a report from the Google app.</string>
     <string name="blocked">Safe mode active (up to %2$d strikes)\n%1$s\nReset protection and restart the Google app.</string>
+    <string name="past_safe_mode">Previous safe mode · %1$s (%2$d strikes)</string>
+    <string name="past_strikes">Previous stability check · %1$s (%2$d attempts)</string>
     <string name="hooks_inactive">Hooks stopped in one or more processes. Restart the Google app.</string>
     <string name="checking">Checking stability (up to %1$d of %2$d attempts)</string>
     <string name="healthy">Running normally · No processes reported safe mode.</string>
     <string name="reset">Reset crash protection</string>
     <string name="reset_done">Reset requested. Restart the Google app.</string>
     <string name="restart">Restart the Google app.</string>
+    <string name="save_done">Settings saved.</string>
     <string name="save_error">Could not save settings.</string>
     <string name="guide">How to use</string>
     <string name="step_one">1. On first setup, enable the module in Vector and restart your device once.</string>

@@ -11,6 +11,8 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.util.Properties
 import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import net.ryuya_dev.ctslivetranslate.BuildConfig
 
 /** Google アプリの各プロセスが安定稼働までに終了した回数を個別に記録する。 */
@@ -18,6 +20,7 @@ object CrashGuard {
     const val MAX_STRIKES = CrashGuardPolicy.DEFAULT_MAX_STRIKES
     const val GUARD_DIR_NAME = "ctslivetranslate_guard"
     private const val SIGNATURE_KEY = "hostSignature"
+    private val fileAccess = ReentrantLock()
 
     data class Attempt(
         val file: File,
@@ -62,7 +65,7 @@ object CrashGuard {
         // 設定サービスが一時的に利用できなくても、手動リセットと誤認しない。
         val epoch = resetEpoch ?: kitState.resetEpoch
         val sameScope = kitState.moduleVersion == moduleVersion && kitState.scopeSignature == hostSignature &&
-            (epoch == 0L || kitState.resetEpoch == epoch)
+            GuardStatusStore.matchesResetEpoch(resetEpoch, kitState.resetEpoch)
         val inProgress = sameScope && kitState.strikes > 0 && savedProcessId == currentProcessId
         if (inProgress) {
             return@withFileLock Attempt(file, hostSignature, kitState.resetEpoch, kitState.strikes, blocked = false)
@@ -99,18 +102,40 @@ object CrashGuard {
     }
 
     // 本体はリネームで置き換わるため、固定の別ファイルで読み取りから保存までを排他する。
-    @Synchronized
-    private fun <T> withFileLock(file: File, operation: (CrashGuardState, String?) -> T): T {
+    private fun <T> withFileLock(file: File, operation: (CrashGuardState, String?) -> T): T = fileAccess.withLock {
         val directory = requireNotNull(file.parentFile)
         check(directory.isDirectory || directory.mkdirs() || directory.isDirectory)
-        return RandomAccessFile(File(directory, "${file.name}.lock"), "rw").use { lockFile ->
+        RandomAccessFile(File(directory, "${file.name}.lock"), "rw").use { lockFile ->
             lockFile.channel.lock().use {
-                val kitState = CrashGuardStorage.read(file, signatureKey = SIGNATURE_KEY)
-                val savedProcessId = if (file.isFile) {
-                    file.inputStream().use { input -> Properties().apply { load(input) }.getProperty("processId") }
-                } else null
-                operation(kitState, savedProcessId)
+                val (state, process) = readAttempt(file)
+                operation(state, process)
             }
+        }
+    }
+
+    // 状態とプロセス識別子を同じ読み込みで取得する。入出力エラーは破損とみなさず呼び出し元へ返す。
+    private fun readAttempt(file: File): Pair<CrashGuardState, String?> {
+        if (!file.exists()) return CrashGuardState() to null
+        return try {
+            val data = Properties().apply { file.inputStream().use { load(it) } }
+            val lastAttempt = data.getProperty("lastAttemptAtMs")?.toLong() ?: 0L
+            val signature = data.getProperty(SIGNATURE_KEY) ?: data.getProperty("scopeSignature")
+                ?: data.getProperty("fingerprint")
+            val state = CrashGuardState(
+                moduleVersion = requireNotNull(data.getProperty("moduleVersion")).toInt(),
+                scopeSignature = requireNotNull(signature),
+                strikes = requireNotNull(data.getProperty("strikes")).toInt(),
+                disabled = data.getProperty("disabled")?.toBooleanStrict() ?: false,
+                resetEpoch = data.getProperty("resetEpoch")?.toLong() ?: 0L,
+                lastAttemptAtMs = lastAttempt,
+                windowStartAtMs = data.getProperty("windowStartAtMs")?.toLong() ?: lastAttempt,
+            )
+            require(state.strikes in 0..MAX_STRIKES && state.resetEpoch >= 0L)
+            state to data.getProperty("processId")
+        } catch (_: IllegalArgumentException) {
+            // 旧形式で省略可能な項目は上で補い、不正な形式だけを初期化する。
+            check(file.delete() || !file.exists())
+            CrashGuardState() to null
         }
     }
 

@@ -13,6 +13,9 @@ object TweaksConfig {
     const val KEY_ENABLE_CONTEXTUAL_SEARCH = "enable_contextual_search"
     const val DEFAULT_LIVE_TRANSLATE = true
     const val DEFAULT_CONTEXTUAL_SEARCH = false
+    // サービス起動が遅れた場合は、機能の問い合わせがなくても再取得する。
+    const val FIRST_SETTINGS_RETRY_MS = 15_000L
+    const val SECOND_SETTINGS_RETRY_MS = 45_000L
 
     fun isTargetProcess(name: String): Boolean =
         name == TARGET_PACKAGE || name.startsWith("$TARGET_PACKAGE:")
