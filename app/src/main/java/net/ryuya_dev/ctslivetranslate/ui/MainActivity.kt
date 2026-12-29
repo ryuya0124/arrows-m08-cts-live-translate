@@ -92,6 +92,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.reset).setOnClickListener {
             save(R.string.reset_done, SettingsSession::resetGuard)
         }
+        findViewById<View>(R.id.open_source_licenses).setOnClickListener {
+            LicenseListDialog().show(supportFragmentManager, "licenses")
+        }
         findViewById<TextView>(R.id.version).text = getString(R.string.version, BuildConfig.VERSION_NAME)
         buildToggles()
     }

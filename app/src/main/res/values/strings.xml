@@ -60,4 +60,22 @@
     <string name="step_one">1. On first setup, enable the module in Vector and restart your device once.</string>
     <string name="step_two">2. Allow the Google app to display over other apps, then touch and hold the navigation bar.</string>
     <string name="step_three">3. In Circle to Search, tap the translation icon and select Scroll and Translate.</string>
+    <string name="open_source_licenses">Open Source Licenses</string>
+    <string name="license_close">Close</string>
+    <string name="license_read_error">Could not load the license text.</string>
+    <string name="license_component_version">%1$s %2$s</string>
+    <string name="license_mit">MIT</string>
+    <string name="license_apache">Apache-2.0</string>
+    <string name="license_kotlin">Apache-2.0 / BSD-3-Clause / Boost-1.0</string>
+    <string name="component_libxposed">libxposed service</string>
+    <string name="component_runtime_kit">xposed-runtime-kit</string>
+    <string name="component_material">Material Components</string>
+    <string name="component_androidx">AndroidX</string>
+    <string name="component_kotlin">Kotlin standard library</string>
+    <string name="component_kotlin_jdk">Kotlin JDK 7 / 8 extensions</string>
+    <string name="component_coroutines">Kotlin Coroutines</string>
+    <string name="component_annotations">JetBrains Annotations</string>
+    <string name="component_error_prone">Error Prone Annotations</string>
+    <string name="component_listenable_future">Guava ListenableFuture</string>
+    <string name="component_jspecify">JSpecify</string>
 </resources>

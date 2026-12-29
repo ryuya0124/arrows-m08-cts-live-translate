@@ -55,4 +55,22 @@
     <string name="step_one">1. 初回は Vector でモジュールを有効にしてから、端末を 1 回再起動します。</string>
     <string name="step_two">2. Google アプリの「他のアプリの上に重ねて表示」を許可し、ナビゲーションバーを長押しします。</string>
     <string name="step_three">3. かこって検索の翻訳アイコンをタップし、「スクロール中も翻訳」を選びます。</string>
+    <string name="open_source_licenses">オープンソースライセンス</string>
+    <string name="license_close">閉じる</string>
+    <string name="license_read_error">ライセンス本文を読み込めませんでした。</string>
+    <string name="license_component_version">%1$s %2$s</string>
+    <string name="license_mit">MIT</string>
+    <string name="license_apache">Apache-2.0</string>
+    <string name="license_kotlin">Apache-2.0 / BSD-3-Clause / Boost-1.0</string>
+    <string name="component_libxposed">libxposed service</string>
+    <string name="component_runtime_kit">xposed-runtime-kit</string>
+    <string name="component_material">Material Components</string>
+    <string name="component_androidx">AndroidX</string>
+    <string name="component_kotlin">Kotlin 標準ライブラリ</string>
+    <string name="component_kotlin_jdk">Kotlin JDK 7 / 8 拡張</string>
+    <string name="component_coroutines">Kotlin コルーチン</string>
+    <string name="component_annotations">JetBrains Annotations</string>
+    <string name="component_error_prone">Error Prone Annotations</string>
+    <string name="component_listenable_future">Guava ListenableFuture</string>
+    <string name="component_jspecify">JSpecify</string>
 </resources>
