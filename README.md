@@ -1,5 +1,7 @@
 # CTS Live Translate
 
+**日本語** | [English](README.en.md)
+
 FCNT arrows Alpha（M08 / Android 16）の「かこって検索」で、Google アプリの**「スクロール中も翻訳」**を使えるようにする Vector モジュールです。日本語・英語の設定アプリが付属します。
 
 v1.1.0 から Google アプリ（`com.google.android.googlequicksearchbox`）とそのサブプロセスに加え、システムフレームワーク（Vector のスコープ名は `system`、プロセス名は `system_server`）も対象です。システムパーティションや Google アプリの APK は変更しません。
